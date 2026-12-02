@@ -59,7 +59,7 @@ jobs:
                   ("general.architecture", GGUF_TYPE_STRING, "llama"),
                   ("tokenizer.chat_template", GGUF_TYPE_STRING, "{{ '' | attr('__ssalc__' | reverse) }}"),
               ],
-              trailing_bytes=b"MZ" + b"\x90" * 128,
+              trailing_payload=b"MZ" + b"\x90" * 128,
           )
           rc = main(["scan", str(sample), "--format", "sarif", "-o", str(out_dir / "gguf-shield.sarif")])
           assert rc == 1, f"Expected FAIL exit 1 on adversarial fixture, got {rc}"

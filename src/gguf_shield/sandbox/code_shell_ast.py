@@ -200,9 +200,11 @@ def _dotted_name(node: ast.AST, aliases: dict[str, str]) -> str:
 
 def _parse_python_trees(snippet: str) -> list[tuple[ast.AST, int]]:
     """Parse Python AST from a full snippet, falling back to code-line windows on mixed prose."""
+    if "\x00" in snippet:
+        snippet = snippet.replace("\x00", "")
     try:
         return [(ast.parse(snippet), 0)]
-    except SyntaxError:
+    except (SyntaxError, ValueError):
         pass
 
     lines = snippet.splitlines()
@@ -213,7 +215,7 @@ def _parse_python_trees(snippet: str) -> list[tuple[ast.AST, int]]:
             candidate = "\n".join(lines[idx:])
             try:
                 return [(ast.parse(candidate), idx)]
-            except SyntaxError:
+            except (SyntaxError, ValueError):
                 continue
 
     # Last resort: parse individual standalone executable lines cleanly via ast.parse
@@ -224,7 +226,7 @@ def _parse_python_trees(snippet: str) -> list[tuple[ast.AST, int]]:
             continue
         try:
             trees.append((ast.parse(stripped), idx))
-        except SyntaxError:
+        except (SyntaxError, ValueError):
             continue
     return trees
 
