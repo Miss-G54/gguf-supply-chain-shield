@@ -1,0 +1,59 @@
+name: "GGUF Supply-Chain Shield"
+description: "Zero-execution static security scan, Jinja2 chat_template AST audit, and SARIF reporting for GGUF & Safetensors model weights."
+inputs:
+  path:
+    description: "Path to the .gguf or .safetensors model file to scan"
+    required: true
+  verify-repo:
+    description: "Optional Hugging Face URL or publisher/repo handle to verify against the CC0 provenance registry"
+    required: false
+    default: ""
+  strict:
+    description: "Fail on MEDIUM findings as well as HIGH/CRITICAL ('true' or 'false')"
+    required: false
+    default: "false"
+  sarif-output:
+    description: "Optional path to write SARIF 2.1.0 output for GitHub Code Scanning"
+    required: false
+    default: ""
+  sbom-output:
+    description: "Optional path to write SPDX 3.0.1 AI Model SBOM JSON-LD"
+    required: false
+    default: ""
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - name: Install gguf-supply-chain-shield
+      shell: bash
+      run: python -m pip install --no-cache-dir "${{ github.action_path }}"
+    - name: Run GGUF Supply-Chain Shield
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_REPO: ${{ inputs.verify-repo }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_SARIF: ${{ inputs.sarif-output }}
+        INPUT_SBOM: ${{ inputs.sbom-output }}
+      run: |
+        args=("scan" "$INPUT_PATH")
+        if [[ -n "$INPUT_REPO" ]]; then
+          args+=("--verify-repo" "$INPUT_REPO")
+        fi
+        if [[ "$INPUT_STRICT" == "true" ]]; then
+          args+=("--strict")
+        fi
+        if [[ -n "$INPUT_SARIF" ]]; then
+          gguf-shield "${args[@]}" --format sarif -o "$INPUT_SARIF" || true
+        fi
+        if [[ -n "$INPUT_SBOM" ]]; then
+          sbom_args=("sbom" "$INPUT_PATH" "--format" "spdx3" "-o" "$INPUT_SBOM")
+          if [[ -n "$INPUT_REPO" ]]; then
+            sbom_args+=("--verify-repo" "$INPUT_REPO")
+          fi
+          gguf-shield "${sbom_args[@]}"
+        fi
+        gguf-shield "${args[@]}"

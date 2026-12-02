@@ -1,0 +1,10 @@
+CC0 1.0 Universal (CC0 1.0) Public Domain Dedication
+
+The open provenance registry dataset (`src/gguf_shield/data/provenance_registry.json`)
+and model SBOM schema examples in `docs/` are dedicated to the public domain under the
+Creative Commons Zero v1.0 Universal (CC0 1.0) dedication.
+
+To the extent possible under law, Miss-G54 has waived all copyright and related or
+neighboring rights to these datasets and schemas worldwide.
+
+Full legal code: https://creativecommons.org/publicdomain/zero/1.0/legalcode

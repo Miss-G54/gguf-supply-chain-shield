@@ -1,0 +1,260 @@
+"""Zero-copy Safetensors binary header, tensor-bounds, and EOF inspector."""
+from __future__ import annotations
+
+import json
+import math
+import struct
+from pathlib import Path
+from typing import Any
+
+from gguf_shield.formats.binary_utils import inspect_trailing_eof
+from gguf_shield.models import Finding, FormatReport, Severity, TensorInfo
+
+MAX_SAFETENSORS_HEADER_BYTES = 100 * 1024 * 1024  # 100 MiB per Hugging Face spec
+
+SAFETENSORS_DTYPE_BITS: dict[str, int] = {
+    "BOOL": 8,
+    "U8": 8,
+    "I8": 8,
+    "F8_E5M2": 8,
+    "F8_E4M3": 8,
+    "I16": 16,
+    "U16": 16,
+    "F16": 16,
+    "BF16": 16,
+    "I32": 32,
+    "U32": 32,
+    "F32": 32,
+    "I64": 64,
+    "U64": 64,
+    "F64": 64,
+    "F4": 4,
+}
+
+
+class SafetensorsFormatError(ValueError):
+    """Raised when a safetensors header violates wire-format invariants."""
+
+
+def _expected_nbytes(dtype: str, shape: tuple[int, ...]) -> tuple[int | None, bool]:
+    bits = SAFETENSORS_DTYPE_BITS.get(dtype)
+    if bits is None:
+        return None, False
+    if any(d == 0 for d in shape):
+        return 0, True
+    nelements = math.prod(shape) if shape else 1
+    total_bits = nelements * bits
+    if total_bits % 8 != 0:
+        return (total_bits + 7) // 8, True
+    return total_bits // 8, True
+
+
+def inspect_safetensors(path: str | Path) -> FormatReport:
+    """Inspect a .safetensors header, tensor data_offsets, __metadata__, and EOF bounds."""
+    file_path = Path(path)
+    file_size = file_path.stat().st_size
+    findings: list[Finding] = []
+
+    if file_size < 8:
+        raise SafetensorsFormatError(f"File too small ({file_size} bytes) for safetensors header")
+
+    with file_path.open("rb") as fh:
+        header_len = int(struct.unpack("<Q", fh.read(8))[0])
+        if header_len == 0:
+            raise SafetensorsFormatError("Safetensors header length is 0")
+        if header_len > MAX_SAFETENSORS_HEADER_BYTES:
+            raise SafetensorsFormatError(
+                f"Safetensors header length {header_len} exceeds 100 MiB safety cap"
+            )
+        if 8 + header_len > file_size:
+            raise SafetensorsFormatError(
+                f"Safetensors header length {header_len} exceeds file size {file_size}"
+            )
+
+        raw_header = fh.read(header_len)
+        try:
+            header_text = raw_header.decode("utf-8")
+            parsed = json.loads(header_text)
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise SafetensorsFormatError(f"Malformed safetensors JSON header: {exc}") from exc
+
+        if not isinstance(parsed, dict):
+            raise SafetensorsFormatError("Safetensors JSON header root must be an object")
+
+        tensor_data_start = 8 + header_len
+        metadata: dict[str, Any] = {}
+        chat_templates: dict[str, str] = {}
+
+        raw_meta = parsed.get("__metadata__")
+        if raw_meta is not None:
+            if not isinstance(raw_meta, dict):
+                findings.append(
+                    Finding(
+                        rule_id="ST-META-INVALID",
+                        severity=Severity.MEDIUM,
+                        category="binary_structure",
+                        title="Invalid __metadata__ block in safetensors header",
+                        message="__metadata__ must be a JSON object mapping strings to strings.",
+                        location="metadata:__metadata__",
+                    )
+                )
+            else:
+                for k, v in raw_meta.items():
+                    metadata[str(k)] = v
+                    if "chat_template" in str(k).lower() and isinstance(v, str):
+                        chat_templates[str(k)] = v
+
+        tensors: list[TensorInfo] = []
+        intervals: list[tuple[int, int, str]] = []
+        max_rel_end = 0
+        all_sizes_known = True
+
+        for name, entry in parsed.items():
+            if name == "__metadata__":
+                continue
+            if not isinstance(entry, dict):
+                raise SafetensorsFormatError(f"Tensor entry {name!r} must be a JSON object")
+
+            dtype = str(entry.get("dtype", ""))
+            raw_shape = entry.get("shape")
+            raw_offsets = entry.get("data_offsets")
+            if (
+                not isinstance(raw_shape, list)
+                or not all(isinstance(d, int) and d >= 0 for d in raw_shape)
+                or not isinstance(raw_offsets, list)
+                or len(raw_offsets) != 2
+                or not all(isinstance(o, int) and o >= 0 for o in raw_offsets)
+            ):
+                raise SafetensorsFormatError(
+                    f"Tensor {name!r} has malformed shape or data_offsets"
+                )
+
+            shape = tuple(raw_shape)
+            start, end = raw_offsets[0], raw_offsets[1]
+            if end < start:
+                findings.append(
+                    Finding(
+                        rule_id="ST-TENSOR-OFFSETS",
+                        severity=Severity.HIGH,
+                        category="binary_structure",
+                        title="Inverted tensor data_offsets in safetensors header",
+                        message=f"Tensor {name!r} has data_offsets=[{start}, {end}] with end < start.",
+                        location=f"tensor:{name}",
+                    )
+                )
+                continue
+
+            span = end - start
+            expected, known = _expected_nbytes(dtype, shape)
+            if not known:
+                all_sizes_known = False
+                findings.append(
+                    Finding(
+                        rule_id="ST-FMT-UNKNOWN-DTYPE",
+                        severity=Severity.INFO,
+                        category="binary_structure",
+                        title="Unrecognized safetensors dtype",
+                        message=f"Tensor {name!r} uses unrecognized dtype {dtype!r}.",
+                        location=f"tensor:{name}",
+                    )
+                )
+            elif expected is not None and span != expected:
+                findings.append(
+                    Finding(
+                        rule_id="ST-TENSOR-SIZE",
+                        severity=Severity.HIGH,
+                        category="binary_structure",
+                        title="Tensor data_offsets byte span disagrees with dtype * shape",
+                        message=(
+                            f"Tensor {name!r} ({dtype}, shape={list(shape)}) declares {span} bytes "
+                            f"but dtype*shape requires {expected} bytes."
+                        ),
+                        location=f"tensor:{name}",
+                    )
+                )
+
+            if tensor_data_start + end > file_size:
+                findings.append(
+                    Finding(
+                        rule_id="ST-TENSOR-OOB",
+                        severity=Severity.HIGH,
+                        category="binary_structure",
+                        title="Safetensors tensor extends past end of file",
+                        message=(
+                            f"Tensor {name!r} ends at 0x{tensor_data_start + end:x} "
+                            f"> file_size 0x{file_size:x}."
+                        ),
+                        location=f"tensor:{name}",
+                    )
+                )
+
+            if end > max_rel_end:
+                max_rel_end = end
+            if span > 0:
+                intervals.append((start, end, name))
+
+            tensors.append(
+                TensorInfo(
+                    name=name,
+                    dimensions=shape,
+                    dtype=dtype,
+                    offset=start,
+                    nbytes=span,
+                    known_dtype=known,
+                )
+            )
+
+        intervals.sort(key=lambda item: (item[0], item[1]))
+        overlaps = 0
+        if intervals:
+            max_start, max_end, max_name = intervals[0]
+            for c_start, c_end, c_name in intervals[1:]:
+                if c_start < max_end:
+                    overlaps += 1
+                    if overlaps <= 5:
+                        findings.append(
+                            Finding(
+                                rule_id="ST-TENSOR-OVERLAP",
+                                severity=Severity.HIGH,
+                                category="binary_structure",
+                                title="Overlapping tensor byte ranges in safetensors",
+                                message=(
+                                    f"Tensor {c_name!r} (start=0x{c_start:x}) overlaps "
+                                    f"{max_name!r} ([0x{max_start:x}, 0x{max_end:x}))."
+                                ),
+                                location=f"tensor:{c_name}",
+                            )
+                        )
+                if c_end > max_end:
+                    max_start, max_end, max_name = c_start, c_end, c_name
+
+        declared_data_end = tensor_data_start + max_rel_end
+        trailing_bytes = max(0, file_size - declared_data_end)
+        if all_sizes_known and declared_data_end <= file_size:
+            findings.extend(
+                inspect_trailing_eof(
+                    fh=fh,
+                    declared_eof=declared_data_end,
+                    file_size=file_size,
+                    alignment_slack=16,
+                    rule_prefix="ST",
+                )
+            )
+
+    return FormatReport(
+        path=str(file_path),
+        file_format="safetensors",
+        format_version="1",
+        file_size=file_size,
+        header_end=tensor_data_start,
+        tensor_data_start=tensor_data_start,
+        declared_data_end=declared_data_end,
+        trailing_bytes=trailing_bytes,
+        alignment=1,
+        tensor_count=len(tensors),
+        metadata_count=len(metadata),
+        metadata=metadata,
+        tensors=tensors,
+        chat_templates=chat_templates,
+        findings=findings,
+    )

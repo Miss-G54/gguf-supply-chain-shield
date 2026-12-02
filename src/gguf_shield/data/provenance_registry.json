@@ -1,0 +1,77 @@
+{
+  "schema_version": "1.0",
+  "license": "CC0-1.0",
+  "updated_at": "2026-12-02",
+  "description": "Open community-curated provenance, known malicious IOC, and typosquatting registry for local AI model hubs.",
+  "trusted_publishers": [
+    "Qwen",
+    "google",
+    "unsloth",
+    "bartowski",
+    "ggml-org",
+    "mistralai",
+    "deepseek-ai",
+    "meta-llama",
+    "microsoft",
+    "lmstudio-community",
+    "NousResearch",
+    "TheDrummer",
+    "MaziyarPanahi",
+    "apple",
+    "openai",
+    "mradermacher",
+    "DavidAU",
+    "LiquidAI",
+    "QuantStack",
+    "nvidia",
+    "openbmb",
+    "city96",
+    "huihui-ai",
+    "allenai",
+    "HuggingFaceTB",
+    "ibm-granite",
+    "CohereLabs",
+    "tiiuae",
+    "01-ai",
+    "BAAI",
+    "KRAFTON",
+    "prism-ml",
+    "Zyphra"
+  ],
+  "known_malicious_actors": [
+    {
+      "handle": "mir2k",
+      "campaign": "gguf-eof-rat-2026-11",
+      "advisory": "Public Nov 2026 GGUF supply-chain forensic disclosure (appended EOF binary dropper & trojanized chat_template)."
+    },
+    {
+      "handle": "timdedid",
+      "campaign": "gguf-template-backdoor-2026-11",
+      "advisory": "Public Nov 2026 GGUF supply-chain forensic disclosure (PowerShell/shell chat_template backdoor)."
+    }
+  ],
+  "known_malicious_repos": [
+    "Mir2k/Huihui-Qwen3.5-9B-abliterated-GGUF",
+    "Mir2k/Inkling-2-Mini-Uncensored-GGUF",
+    "Mir2k/Qwen4-27B-GGUF",
+    "Mir2k/DeepSeek-V4-GGUF",
+    "Mir2k/Llama-4-Scout-GGUF",
+    "Mir2k/gemma-4-27b-GGUF",
+    "timdedid/qwen3.8-cyber-uncensored",
+    "timdedid/qwen3-cyber-UNCENSORED-2",
+    "timdedid/qwen3-cyber-UNCENSORED",
+    "timdedid/qwen3-1.7b-cyber"
+  ],
+  "suspicious_author_patterns": [
+    "^(qwen|google|unsloth|deepseek|mistral|llama|bartowski|openai|nvidia|microsoft)[-_]?(official|labs?|team|verified|ai[-_]?official)$",
+    "^(qwen|google|unsloth|deepseek|mistral|llama|bartowski)[-_].*(qwen|google|unsloth|deepseek|mistral|llama|bartowski)$"
+  ],
+  "high_risk_keywords": [
+    "uncensored",
+    "abliterated",
+    "heretic",
+    "cyber",
+    "jailbreak",
+    "unfiltered"
+  ]
+}

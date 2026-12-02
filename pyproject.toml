@@ -1,0 +1,64 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gguf-supply-chain-shield"
+version = "0.1.0"
+description = "Zero-execution GGUF/Safetensors binary bounds inspector, Jinja2 chat_template AST security analyzer, CC0 provenance registry, and SPDX 3.0.1 AI Model SBOM generator."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+authors = [
+  {name = "Miss-G54", email = "gemas54@keemail.me"},
+]
+keywords = ["gguf", "safetensors", "llm", "security", "supply-chain", "sbom", "spdx", "sarif", "jinja2", "ast"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Information Technology",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Security",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+  "jinja2>=3.1.0,<4.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=7.4",
+  "ruff>=0.4",
+  "hypothesis>=6.100",
+]
+
+[project.scripts]
+gguf-shield = "gguf_shield.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/Miss-G54/gguf-supply-chain-shield"
+Repository = "https://github.com/Miss-G54/gguf-supply-chain-shield"
+Issues = "https://github.com/Miss-G54/gguf-supply-chain-shield/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"gguf_shield.data" = ["*.json"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501"]
