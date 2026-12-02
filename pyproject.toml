@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gguf-supply-chain-shield"
-version = "0.1.0"
-description = "Zero-execution GGUF/Safetensors binary bounds inspector, Jinja2 chat_template AST security analyzer, CC0 provenance registry, and SPDX 3.0.1 AI Model SBOM generator."
+version = "0.2.0"
+description = "Three-layer local AI model security: zero-execution GGUF/Safetensors scanner & Jinja2 AST auditor, zero-egress behavioral canary sandbox (deceptive-alignment & exfiltration probe), weight/logit fingerprinter, and SPDX 3.0.1 AI Model SBOM generator."
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.10"
 authors = [
   {name = "Miss-G54", email = "gemas54@keemail.me"},
 ]
-keywords = ["gguf", "safetensors", "llm", "security", "supply-chain", "sbom", "spdx", "sarif", "jinja2", "ast"]
+keywords = ["gguf", "safetensors", "llm", "security", "supply-chain", "sandbox", "canary", "fingerprint", "sbom", "spdx", "sarif", "jinja2", "ast"]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",

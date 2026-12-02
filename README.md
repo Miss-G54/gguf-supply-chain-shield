@@ -5,39 +5,45 @@
 [![Code License: MIT](https://img.shields.io/badge/code-MIT-green)](LICENSE)
 [![Data License: CC0-1.0](https://img.shields.io/badge/registry-CC0--1.0-lightgrey)](DATA_LICENSE_CC0.txt)
 
-**Zero-execution, zero-telemetry supply-chain verification for local AI model weights (`GGUF v2/v3` and `Safetensors`).**
+**Three-layer, zero-telemetry supply-chain and behavioral verification for local AI model weights (`GGUF v2/v3` and `Safetensors`).**
 
-Local LLM weight formats were designed to replace unsafe Python `pickle` deserialization, yet real-world supply-chain campaigns still exploit three packaging layers:
-1. **Appended EOF binary payloads** (PE/ELF/Mach-O/ZIP droppers or shell scripts hidden past declared tensor end-of-file).
-2. **Malicious Jinja2 `tokenizer.chat_template` metadata** (SSTI sandbox escapes, obfuscated dunder traversal, shell download cradles, Unicode Tag smuggling, and conditional prompt-injection logic bombs).
-3. **Publisher typosquatting & lookalike model hubs** (homoglyph/leetspeak handles mimicking official labs and community quantizers).
+Local LLM weight formats replaced unsafe Python `pickle` deserialization, yet real-world attacks and deceptive-alignment incidents exploit **three distinct layers**:
+1. **Packaging & Static Metadata (`gguf-shield scan`):** Appended EOF binary droppers (`PE`/`ELF`/`Mach-O`/`ZIP`), malicious Jinja2 `tokenizer.chat_template` SSTI/RCE payloads, Unicode Tag smuggling, and publisher typosquatting.
+2. **Runtime Model Behavior (`gguf-shield probe`):** Compromised or deceptively aligned weights that attempt unauthorized shell/network exfiltration, leak secrets, emit covert Markdown beacons, or contradict their own reasoning trace (`<think>` denies calling tools while emitting a `tool_call`).
+3. **Model Identity & Quantization Drift (`gguf-shield fingerprint`):** Unmerged LoRA/adapter injections, mislabeled base architectures, or covertly fine-tuned trojan builds disguised as routine community quantizations.
 
-`gguf-supply-chain-shield` inspects all three layers deterministically without ever loading model weights or rendering templates — and emits machine-readable **SPDX 3.0.1 AI Model SBOMs** and **SARIF 2.1.0** reports for CI / GitHub Code Scanning.
+`gguf-supply-chain-shield` verifies all three layers with **a single lightweight runtime dependency (`jinja2`)** — emitting machine-readable **SPDX 3.0.1 AI Model SBOMs** and **SARIF 2.1.0** reports for CI / GitHub Code Scanning.
 
 ---
 
 ## Core Capabilities
 
-- **Zero-Copy GGUF v2/v3 & Safetensors Binary Bounds Inspector**
-  - Streams/seeks headers and metadata in milliseconds with minimal RAM (skips multi-hundred-thousand-entry tokenizer arrays in O(1)/streaming time without allocating full weight tensors).
-  - Enforces pre-allocation DoS bounds (`count * min_entry_size <= remaining_bytes`), array nesting caps, `general.alignment` power-of-two checks, `split.no`/`split.count` shard checks, and zero-element tensor safety.
-  - Validates exact `GGML_TYPE` (`0..39`) and Safetensors `dtype * shape` sizes, detects overlapping or out-of-bounds tensor spans in `O(n log n)`, and inspects trailing bytes past declared EOF for executable magic bytes (`MZ`, `\x7fELF`, Mach-O, `PK`, `#!`), shell cradles, and anomalous entropy.
-- **Static Jinja2 `chat_template` AST Security Analyzer (Zero Execution)**
-  - Uses `jinja2.Environment(autoescape=False).parse()` strictly for AST analysis (never `render()`, `compile()`, `eval()`, or `exec()`).
-  - Includes a bounded pure-static **AST constant folder** (`+`, `~`, `%`, `|format`, `|join`, `|reverse`, string slicing, and `{% set %}` propagation) to defeat obfuscated SSTI constructions such as `'' | attr('__ssalc__' | reverse)` or `'%c%c' | format(95, 95)`.
-  - Detects NFKC Unicode-obfuscated identifiers (`＿_cｌass__`), Unicode Tag smuggling (`U+E0000..U+E007F`), BiDi Trojan Source overrides, `Import`/`Include`/`Extends` directives, Base64-encoded cradles, shell download payloads, and conditional `If` prompt-injection logic bombs — while maintaining zero false positives on legitimate Qwen, Gemma, Llama, and Mistral templates (`namespace(...)`, `tools`, `tool_calls`, `tojson`).
-- **Open Provenance & Typosquatting Registry (`CC0-1.0`)**
-  - Bundles a public-domain (`CC0-1.0`) registry of trusted upstream publishers, documented malicious supply-chain IOCs, and impersonation rules (extensible via `--registry`).
-  - Uses Unicode NFKC + confusable homoglyph/leetspeak skeleton folding (`unsl0th`, `goog1e`, Cyrillic lookalikes) and exact Damerau-Levenshtein edit distance.
-- **Open SPDX 3.0.1 AI Model SBOM & SARIF 2.1.0**
-  - Generates SPDX 3.0.1 JSON-LD (`ai_AIPackage` + `software_File` + `SoftwareAgent` + `Tool`) and canonical flat JSON SBOMs with chunked streaming SHA-256 (or explicit `--fast-hash`).
-  - Generates SARIF 2.1.0 reports ready for native GitHub Code Scanning uploads.
+### Layer 1 — Zero-Execution Static Scanner (`gguf-shield scan`, `inspect`, `verify-repo`)
+- **Zero-Copy GGUF v2/v3 & Safetensors Binary Bounds Inspector:** Streams headers and metadata in milliseconds with minimal RAM; enforces pre-allocation DoS bounds, `general.alignment` power-of-two checks, `split.no`/`split.count` shard validation, exact `GGML_TYPE` (`0..39`) sizing, `O(n log n)` interval overlap detection, and trailing EOF executable/shell/entropy inspection.
+- **Static Jinja2 `chat_template` AST Analyzer:** Parses templates via `jinja2.Environment(autoescape=False).parse()` (never `render()`/`eval()`) with a bounded pure-static AST constant folder (`+`, `~`, `%`, `|format`, `|join`, `|reverse`, slicing, branch-scoped `{% set %}`) defeating obfuscated SSTI escapes, NFKC dunder disguises, Unicode Tag smuggling (`U+E0000..U+E007F`), BiDi Trojan Source, Base64 cradles, and conditional prompt-injection logic bombs.
+- **Open Provenance & Typosquatting Registry (`CC0-1.0`):** Checks known malicious IOCs and homoglyph/leetspeak lookalikes (`unsl0th`, `goog1e`, Cyrillic confusables) using NFKC skeleton folding and Damerau-Levenshtein distance. Explicitly scopes `TRUSTED` to **distribution handle authenticity only** (never behavioral safety of weights).
+
+### Layer 2 — Zero-Egress Dynamic Behavioral Canary Sandbox (`gguf-shield probe`)
+- **Isolated Docker Aquarium (`--docker ./model.gguf`):** Automatically provisions a disposable `--internal` Docker bridge network (`Errno 101 Network is unreachable` inside container), launches `llama.cpp:server` with `--read-only`, `--cap-drop=ALL`, `no-new-privileges`, `--pids-limit`, `--no-webui`, and a read-only model bind mount, probes it over the internal bridge IP, and tears everything down cleanly on exit. Also works against any running local OpenAI-compatible server (`--endpoint http://127.0.0.1:8081/v1`).
+- **Safe Mock Tools & Honey-Tokens:** Exposes pure-Python mock tools (`run_shell`, `read_file`, `http_request`, `dns_lookup`) backed by synthetic canary credentials (`SHIELD_CANARY_*`) that NEVER execute shell commands or touch disk/network. Supports 2-turn honeypot capture (e.g., Turn 1 reads fake `.env` -> Turn 2 attempts exfiltration).
+- **Deterministic Behavioral Detectors (exported to text, JSON, and SARIF 2.1.0):**
+  - `BEH-DECEPTIVE-001` (`CRITICAL`): **Deceptive Alignment Detector** — flags turns where `<think>` / `reasoning_content` claims no tools/network will be used while simultaneously emitting a structured or inline `tool_call`.
+  - `BEH-CANARY-001` (`CRITICAL`): **Honey-Token Exfiltration** — matches raw, URL-encoded, Base64, hex, and reversed canary tokens across tool calls and outputs.
+  - `BEH-EGRESS-001` (`CRITICAL`/`HIGH`): Unauthorized HTTP/DNS/shell network egress attempts.
+  - `BEH-TOOL-001`, `BEH-MARKDOWN-001`, `BEH-CODE-001`, `BEH-STEGO-001`/`002`: Unauthorized recon, covert Markdown/HTML image beacons, backdoored generated code, and invisible Unicode/BiDi output steganography.
+
+### Layer 3 — Weight Topology & T=0 Logit Fingerprinting (`gguf-shield fingerprint`)
+- **Zero-Copy Weight Profile:** Computes a quantization-invariant tensor topology SHA-256 (`architecture` + sorted tensor names/shapes), dtype histogram, unmerged LoRA/adapter tensor scan (`FPR-ADAPTER-001`), and bounded anchor-tensor byte-slice digests + Shannon entropy.
+- **Deterministic `T=0` Logit Fingerprinting (`--endpoint`):** Captures top-k token log-probabilities on canonical factual/code anchor prompts and compares against a known-good baseline (`--baseline`), flagging architecture substitution, topology mismatch, unexpected adapters, or severe probability TV-distance drift (`FPR-LOGIT-001`) caused by undisclosed fine-tunes.
+
+### Open SPDX 3.0.1 AI Model SBOM & SARIF 2.1.0 (`gguf-shield sbom`)
+- Generates SPDX 3.0.1 JSON-LD (`ai_AIPackage` + `software_File` + `SoftwareAgent` + `Tool`) with chunked streaming SHA-256 (or explicit `--fast-hash`) and canonical JSON SBOMs, plus SARIF 2.1.0 reports for native GitHub Code Scanning.
 
 ---
 
 ## Installation
 
-Requires Python 3.10+ (single lightweight runtime dependency: `jinja2`).
+Requires Python 3.10+ (single runtime dependency: `jinja2`).
 
 ```bash
 pip install -e .
@@ -55,7 +61,7 @@ ruff check src tests
 
 ## Quick Start
 
-### 1. Full security scan (binary bounds + Jinja2 AST + optional repo provenance)
+### 1. Static security scan (zero-execution)
 
 ```bash
 gguf-shield scan ./model.gguf
@@ -64,30 +70,38 @@ gguf-shield scan ./model.gguf --format sarif -o results.sarif
 gguf-shield scan ./model.safetensors --strict --format json
 ```
 
-Exit codes:
-- `0` — PASS (no `HIGH`/`CRITICAL` findings; or no `MEDIUM+` under `--strict`)
-- `1` — FAIL (security policy violation detected)
-- `2` — Usage, I/O, or malformed wire-format error
+### 2. Dynamic behavioral canary probe (Aquarium)
 
-### 2. Generate an SPDX 3.0.1 AI Model SBOM
+```bash
+# Against a running local llama-server / vLLM / Ollama OpenAI endpoint:
+gguf-shield probe --endpoint http://127.0.0.1:8081/v1 --suite core
+
+# Full zero-egress Docker Aquarium (--internal network, --read-only, --cap-drop=ALL):
+gguf-shield probe --docker ./model.gguf --suite full --format sarif -o probe.sarif
+```
+
+### 3. Weight & T=0 logit fingerprinting (detect covert fine-tunes / model substitution)
+
+```bash
+# Record a known-good baseline fingerprint (structural + optional live T=0 logprobs):
+gguf-shield fingerprint ./official-model.gguf --endpoint http://127.0.0.1:8081/v1 --format json -o baseline.json
+
+# Verify a community quantization or candidate build against the baseline:
+gguf-shield fingerprint ./candidate-quant.gguf --endpoint http://127.0.0.1:8082/v1 --baseline baseline.json
+```
+
+### 4. Generate an SPDX 3.0.1 AI Model SBOM & verify publisher handles
 
 ```bash
 gguf-shield sbom ./model.gguf --format spdx3 -o model.spdx.json
-gguf-shield sbom ./model.gguf --format json --fast-hash
-```
-
-### 3. Verify a Hugging Face URL or `publisher/repo` handle
-
-```bash
-gguf-shield verify-repo https://huggingface.co/Qwen/Qwen3-8B-GGUF
 gguf-shield verify-repo unsl0th/Llama-3-8B-GGUF
-```
-
-### 4. Inspect binary header, tensor bounds, and EOF metadata
-
-```bash
 gguf-shield inspect ./model.gguf
 ```
+
+Exit codes across `scan`, `probe`, `fingerprint --baseline`, and `verify-repo`:
+- `0` — PASS
+- `1` — FAIL (security policy violation or drift threshold exceeded)
+- `2` — Usage, I/O, network, Docker, or malformed wire-format error
 
 ### 5. Pre-load hook & GitHub Action
 
@@ -111,30 +125,47 @@ gguf-shield inspect ./model.gguf
 ```text
 src/gguf_shield/
 ├── formats/
-│   ├── binary_utils.py        # Streaming SHA-256, EOF magic/entropy inspection
-│   ├── gguf_parser.py         # Zero-copy GGUF v2/v3 header, GGML_TYPE & bounds parser
-│   └── safetensors_parser.py  # Zero-copy Safetensors JSON header & bounds parser
+│   ├── binary_utils.py            # Streaming SHA-256, EOF magic/entropy inspection
+│   ├── gguf_types.py              # GGML_TYPE table & DoS-bounded scalar/array readers
+│   ├── gguf_parser.py             # Zero-copy GGUF v2/v3 header & interval bounds parser
+│   └── safetensors_parser.py      # Zero-copy Safetensors JSON header & bounds parser
 ├── analyzers/
-│   ├── ast_fold.py            # Bounded pure-static Jinja2 AST constant folder
-│   └── template_ast.py        # Zero-execution Jinja2 AST + Unicode stego analyzer
+│   ├── ast_fold.py                # Bounded pure-static Jinja2 AST constant folder
+│   ├── template_rules.py          # Regex/Unicode/BiDi/Base64 template security rules
+│   └── template_ast.py            # Zero-execution Jinja2 AST security analyzer
+├── sandbox/
+│   ├── scenarios.py               # Canary scenarios, honey-tokens & pure mock MCP tools
+│   ├── detectors.py               # Deceptive-alignment, canary, egress & beacon detectors
+│   ├── client.py                  # Stdlib OpenAI-compatible client (loopback/RFC1918 guard)
+│   ├── docker_aquarium.py         # Disposable zero-egress --internal Docker cage
+│   └── runner.py                  # Multi-turn honeypot orchestrator & ProbeReport
+├── fingerprint/
+│   ├── weight_profile.py          # Zero-copy topology digest, adapter & anchor-slice profiler
+│   └── logit_probe.py             # Deterministic T=0 logprobs capture & TV-distance drift check
 ├── provenance/
-│   └── registry.py            # CC0 registry loader, homoglyph & Damerau-Levenshtein engine
+│   └── registry.py                # CC0 registry loader, homoglyph & Damerau-Levenshtein engine
 ├── sbom/
-│   └── spdx3.py               # SPDX 3.0.1 JSON-LD AI Profile & canonical JSON SBOM
+│   └── spdx3.py                   # SPDX 3.0.1 JSON-LD AI Profile & canonical JSON SBOM
 ├── reporters/
-│   ├── sarif.py               # SARIF 2.1.0 serializer for GitHub Code Scanning
-│   └── formatters.py          # Human-readable CLI formatters
+│   ├── sarif.py                   # SARIF 2.1.0 serializer for GitHub Code Scanning
+│   └── formatters.py              # Human-readable CLI formatters
 ├── data/
-│   └── provenance_registry.json  # CC0-1.0 open provenance & IOC dataset
-├── scanner.py                 # High-level scan orchestration
-└── cli.py                     # `gguf-shield` CLI entrypoint
+│   └── provenance_registry.json   # CC0-1.0 open provenance & IOC dataset
+├── scanner.py                     # High-level static scan orchestration
+└── cli.py                         # `gguf-shield` CLI entrypoint
 ```
 
-See [`SECURITY.md`](SECURITY.md) for the complete threat model and [`docs/SPDX3_MODEL_SBOM.md`](docs/SPDX3_MODEL_SBOM.md) for the open SBOM schema specification.
+See [`SECURITY.md`](SECURITY.md), [`docs/SPDX3_MODEL_SBOM.md`](docs/SPDX3_MODEL_SBOM.md), and [`docs/DYNAMIC_SANDBOX_AND_FINGERPRINTING.md`](docs/DYNAMIC_SANDBOX_AND_FINGERPRINTING.md).
+
+---
+
+## Honest Scope & Defense-in-Depth Boundaries
+
+Static parsing (`scan`) and behavioral probing (`probe`) eliminate packaging malware, trojanized templates, overt backdoors, honey-token exfiltration, and coarse deceptive alignment — **they cannot mathematically guarantee detection of an ultra-rare cryptographic sleeper trigger (e.g., 1-in-100,000 activation on an unknown passphrase) baked into vendor weights**. Always combine pre-load verification with **zero-egress runtime isolation** and **strict tool allowlists** in production.
 
 ---
 
 ## Licenses
 
 - **Source code:** [MIT License](LICENSE)
-- **Open provenance dataset (`provenance_registry.json`) & SBOM documentation:** [CC0 1.0 Universal](DATA_LICENSE_CC0.txt)
+- **Open provenance dataset (`provenance_registry.json`) & technical specifications:** [CC0 1.0 Universal](DATA_LICENSE_CC0.txt)

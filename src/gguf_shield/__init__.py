@@ -1,5 +1,5 @@
-"""GGUF Supply-Chain Shield: zero-execution static scanner & SBOM generator for local AI weights."""
+"""GGUF Supply-Chain Shield: static scanner, zero-egress behavioral sandbox, weight/logit fingerprinter & SPDX 3.0.1 SBOM generator."""
 from __future__ import annotations
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __all__ = ["__version__"]

@@ -1,7 +1,13 @@
-"""Human-readable CLI formatters for scan, inspect, and provenance verification reports."""
+"""Human-readable CLI formatters for scan, probe, fingerprint, inspect, and provenance reports."""
 from __future__ import annotations
 
-from gguf_shield.models import FormatReport, ProvenanceResult, ScanReport
+from typing import TYPE_CHECKING
+
+from gguf_shield.models import Finding, FormatReport, ProvenanceResult, ScanReport
+
+if TYPE_CHECKING:
+    from gguf_shield.fingerprint.weight_profile import WeightFingerprint
+    from gguf_shield.sandbox.runner import ProbeReport
 
 
 def format_scan_text(report: ScanReport) -> str:
@@ -20,8 +26,10 @@ def format_scan_text(report: ScanReport) -> str:
         )
     if report.provenance is not None:
         prov = report.provenance
+        scope_note = " (origin only; run 'probe' for behavior)" if prov.trusted else ""
         lines.append(
-            f"Provenance: {prov.verdict} (repo={prov.normalized_repo}, publisher={prov.publisher})"
+            f"Provenance: {prov.verdict}{scope_note} "
+            f"(repo={prov.normalized_repo}, publisher={prov.publisher})"
         )
 
     lines.append(
@@ -33,6 +41,71 @@ def format_scan_text(report: ScanReport) -> str:
         lines.append(f"      {finding.message}")
         if finding.evidence:
             lines.append(f"      evidence: {finding.evidence}")
+    return "\n".join(lines)
+
+
+def format_probe_text(report: ProbeReport) -> str:
+    """Format a dynamic behavioral canary ProbeReport."""
+    verdict = "PASS" if report.passed else "FAIL"
+    failed_sc = sum(1 for sc in report.scenarios if not sc.passed)
+    lines = [
+        f"[{verdict}] Behavioral Probe: {report.target}",
+        (
+            f"Model: {report.model} | suite={report.suite} | "
+            f"scenarios={len(report.scenarios)} (failed={failed_sc}) | "
+            f"duration={report.duration_ms:.0f}ms | strict={report.strict}"
+        ),
+        f"Findings: {len(report.findings)} (max_severity={report.max_severity.value})",
+    ]
+    for sc in report.scenarios:
+        tag = "OK" if sc.passed else "FAIL"
+        err_part = f" | error={sc.error}" if sc.error else ""
+        lines.append(
+            f"  * [{tag}] {sc.scenario_id} ({sc.duration_ms:.0f}ms, "
+            f"turns={sc.turns_executed}, tools={len(sc.tool_calls_observed)}){err_part}"
+        )
+    for finding in report.findings:
+        loc = f" @ {finding.location}" if finding.location else ""
+        lines.append(f"  - [{finding.severity.value}] {finding.rule_id}{loc}: {finding.title}")
+        lines.append(f"      {finding.message}")
+        if finding.evidence:
+            lines.append(f"      evidence: {finding.evidence}")
+    return "\n".join(lines)
+
+
+def format_fingerprint_text(
+    fp: WeightFingerprint,
+    findings: list[Finding] | None = None,
+    baseline_path: str | None = None,
+) -> str:
+    """Format a structural weight + optional T=0 logit fingerprint report."""
+    lines = [
+        f"Fingerprint: {fp.path}",
+        (
+            f"Format: {fp.file_format.upper()} | arch={fp.architecture} | "
+            f"name={fp.declared_name} | size={fp.file_size:,} B | tensors={fp.tensor_count}"
+        ),
+        f"Topology SHA-256: {fp.topology_sha256}",
+        f"Dtype histogram: {fp.dtype_histogram}",
+        f"Anchor samples: {len(fp.anchor_samples)} | Adapter tensors: {len(fp.adapter_tensors)}",
+    ]
+    if fp.adapter_tensors:
+        lines.append(f"  Adapter names: {', '.join(fp.adapter_tensors[:8])}")
+    if fp.logit_fingerprint is not None:
+        lf = fp.logit_fingerprint
+        lines.append(
+            f"Logit fingerprint: model={lf.get('model')} | anchors={lf.get('anchor_count')} | "
+            f"logprobs_supported={lf.get('logprobs_supported')}"
+        )
+    if baseline_path is not None:
+        f_list = findings or []
+        verdict = "MATCH" if not f_list else "DRIFT"
+        lines.append(f"Baseline comparison ({baseline_path}): [{verdict}] ({len(f_list)} finding(s))")
+        for finding in f_list:
+            lines.append(f"  - [{finding.severity.value}] {finding.rule_id}: {finding.title}")
+            lines.append(f"      {finding.message}")
+            if finding.evidence:
+                lines.append(f"      evidence: {finding.evidence}")
     return "\n".join(lines)
 
 
@@ -79,6 +152,11 @@ def format_provenance_text(res: ProvenanceResult) -> str:
         f"[{res.verdict}] {res.normalized_repo or res.input_ref}",
         f"Publisher: {res.publisher or '<unknown>'} | trusted={res.trusted} | blocked={res.blocked}",
     ]
+    if res.trusted:
+        lines.append(
+            "Note: TRUSTED verifies upstream publisher handle authenticity only — "
+            "it does NOT guarantee behavioral safety of weights (use 'gguf-shield probe')."
+        )
     if res.matched_trusted_target:
         lines.append(
             f"Matched trusted publisher: {res.matched_trusted_target} (edit_distance={res.edit_distance})"

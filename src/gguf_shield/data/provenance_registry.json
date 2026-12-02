@@ -1,8 +1,9 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "license": "CC0-1.0",
   "updated_at": "2026-12-02",
-  "description": "Open community-curated provenance, known malicious IOC, and typosquatting registry for local AI model hubs.",
+  "trust_scope": "distribution_authenticity_only",
+  "description": "Open community-curated provenance, known malicious IOC, and typosquatting registry for local AI model hubs. Trusted status verifies upstream publisher handle authenticity only and does NOT guarantee behavioral safety of weights.",
   "trusted_publishers": [
     "Qwen",
     "google",

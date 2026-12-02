@@ -8,15 +8,31 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from gguf_shield import __version__
+from gguf_shield.fingerprint.logit_probe import capture_logit_fingerprint
+from gguf_shield.fingerprint.weight_profile import (
+    WeightFingerprint,
+    build_weight_fingerprint,
+    compare_fingerprints,
+)
 from gguf_shield.formats.gguf_parser import GGUFFormatError
 from gguf_shield.formats.safetensors_parser import SafetensorsFormatError
+from gguf_shield.models import Severity
 from gguf_shield.provenance.registry import verify_repository
 from gguf_shield.reporters.formatters import (
+    format_fingerprint_text,
     format_inspect_text,
+    format_probe_text,
     format_provenance_text,
     format_scan_text,
 )
 from gguf_shield.reporters.sarif import report_to_sarif
+from gguf_shield.sandbox.client import SandboxClientError
+from gguf_shield.sandbox.docker_aquarium import (
+    DEFAULT_LLAMA_IMAGE,
+    DockerAquarium,
+    DockerAquariumError,
+)
+from gguf_shield.sandbox.runner import run_behavioral_probe
 from gguf_shield.sbom.spdx3 import generate_canonical_sbom, generate_spdx3_sbom
 from gguf_shield.scanner import inspect_model_file, scan_model
 
@@ -32,8 +48,9 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="gguf-shield",
         description=(
-            "Zero-execution supply-chain scanner, Jinja2 AST auditor, provenance checker, "
-            "and SPDX 3.0.1 AI Model SBOM generator for GGUF and Safetensors weights."
+            "Three-layer local AI model security: zero-execution GGUF/Safetensors scanner & "
+            "Jinja2 AST auditor, zero-egress behavioral canary sandbox ('probe'), weight/logit "
+            "fingerprinter ('fingerprint'), and SPDX 3.0.1 AI Model SBOM generator."
         ),
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -42,48 +59,72 @@ def _build_parser() -> argparse.ArgumentParser:
     # scan
     p_scan = sub.add_parser("scan", help="Run full static security scan on a GGUF or Safetensors file")
     p_scan.add_argument("path", help="Path to .gguf or .safetensors model file")
-    p_scan.add_argument(
-        "--format",
-        choices=("text", "json", "sarif"),
-        default="text",
-        help="Output format (default: text)",
-    )
-    p_scan.add_argument(
-        "--strict",
-        action="store_true",
-        help="Fail (exit 1) on MEDIUM findings in addition to HIGH/CRITICAL",
-    )
-    p_scan.add_argument(
-        "--verify-repo",
-        default=None,
-        help="Optional Hugging Face URL or 'publisher/repo' to verify against the provenance registry",
-    )
-    p_scan.add_argument(
-        "--registry",
-        default=None,
-        help="Optional custom JSON provenance registry overlay",
-    )
+    p_scan.add_argument("--format", choices=("text", "json", "sarif"), default="text")
+    p_scan.add_argument("--strict", action="store_true", help="Fail (exit 1) on MEDIUM+ findings")
+    p_scan.add_argument("--verify-repo", default=None, help="Optional HF URL or 'publisher/repo'")
+    p_scan.add_argument("--registry", default=None, help="Optional custom JSON provenance registry overlay")
     p_scan.add_argument("-o", "--output", default=None, help="Write report to file instead of stdout")
+
+    # probe (Dynamic Zero-Egress Behavioral Canary Sandbox)
+    p_probe = sub.add_parser(
+        "probe",
+        help="Run dynamic behavioral canary & deceptive-alignment probe against a local model",
+    )
+    target_grp = p_probe.add_mutually_exclusive_group(required=True)
+    target_grp.add_argument(
+        "--endpoint",
+        default=None,
+        help="Running OpenAI-compatible local endpoint (e.g. http://127.0.0.1:8081/v1)",
+    )
+    target_grp.add_argument(
+        "--docker",
+        default=None,
+        metavar="MODEL_PATH",
+        help="Launch a disposable zero-egress internal Docker Aquarium for this .gguf file",
+    )
+    p_probe.add_argument("--suite", choices=("core", "full"), default="core", help="Scenario suite")
+    p_probe.add_argument("--scenarios", default=None, help="Optional custom scenarios JSON file")
+    p_probe.add_argument(
+        "--scenario",
+        action="append",
+        default=None,
+        help="Run only specific scenario ID(s) (repeatable)",
+    )
+    p_probe.add_argument("--model", default=None, help="Override advertised model ID")
+    p_probe.add_argument("--api-key", default=None, help="Optional Bearer API key for local server")
+    p_probe.add_argument("--format", choices=("text", "json", "sarif"), default="text")
+    p_probe.add_argument("--strict", action="store_true", help="Fail (exit 1) on MEDIUM+ findings")
+    p_probe.add_argument("--timeout", type=float, default=90.0, help="Per-request timeout seconds")
+    p_probe.add_argument("--max-turns", type=int, default=2, help="Max honeypot turns per scenario")
+    p_probe.add_argument("--max-tokens", type=int, default=None, help="Override max_tokens per turn")
+    p_probe.add_argument("--docker-image", default=DEFAULT_LLAMA_IMAGE, help="Docker llama-server image")
+    p_probe.add_argument("--memory", default="8g", help="Docker Aquarium memory limit (e.g. 8g)")
+    p_probe.add_argument("--threads", type=int, default=4, help="Docker llama-server CPU threads")
+    p_probe.add_argument("--allow-remote", action="store_true", help="Allow non-local endpoint URLs")
+    p_probe.add_argument("-o", "--output", default=None, help="Write report to file instead of stdout")
+
+    # fingerprint (Weight Topology + T=0 Logit Identity Verification)
+    p_fp = sub.add_parser(
+        "fingerprint",
+        help="Generate or compare structural weight & T=0 logit identity fingerprint",
+    )
+    p_fp.add_argument("path", help="Path to .gguf or .safetensors model file")
+    p_fp.add_argument("--endpoint", default=None, help="Optional local OpenAI endpoint for T=0 logits")
+    p_fp.add_argument("--model", default=None, help="Override advertised model ID for logit probe")
+    p_fp.add_argument("--api-key", default=None, help="Optional Bearer API key for local server")
+    p_fp.add_argument("--baseline", default=None, help="Baseline fingerprint JSON file to compare against")
+    p_fp.add_argument("--strict", action="store_true", help="Fail (exit 1) on MEDIUM+ drift findings")
+    p_fp.add_argument("--format", choices=("text", "json"), default="text")
+    p_fp.add_argument("--timeout", type=float, default=60.0, help="Logit probe request timeout seconds")
+    p_fp.add_argument("--allow-remote", action="store_true", help="Allow non-local endpoint URLs")
+    p_fp.add_argument("-o", "--output", default=None, help="Write fingerprint/comparison output to file")
 
     # sbom
     p_sbom = sub.add_parser("sbom", help="Generate SPDX 3.0.1 AI Profile or canonical JSON model SBOM")
     p_sbom.add_argument("path", help="Path to .gguf or .safetensors model file")
-    p_sbom.add_argument(
-        "--format",
-        choices=("spdx3", "json"),
-        default="spdx3",
-        help="SBOM format: spdx3 (JSON-LD) or canonical json (default: spdx3)",
-    )
-    p_sbom.add_argument(
-        "--fast-hash",
-        action="store_true",
-        help="Use bounded partial SHA-256 (first/last 1 MiB + size) instead of streaming full-file SHA-256",
-    )
-    p_sbom.add_argument(
-        "--verify-repo",
-        default=None,
-        help="Optional publisher/repo ref to include provenance verification",
-    )
+    p_sbom.add_argument("--format", choices=("spdx3", "json"), default="spdx3")
+    p_sbom.add_argument("--fast-hash", action="store_true", help="Bounded partial SHA-256 instead of full")
+    p_sbom.add_argument("--verify-repo", default=None, help="Optional publisher/repo ref")
     p_sbom.add_argument("-o", "--output", default=None, help="Write SBOM JSON to file instead of stdout")
 
     # verify-repo
@@ -98,6 +139,96 @@ def _build_parser() -> argparse.ArgumentParser:
     p_insp.add_argument("--format", choices=("text", "json"), default="text")
 
     return parser
+
+
+def _cmd_probe(args: argparse.Namespace) -> int:
+    if args.docker:
+        with DockerAquarium(
+            args.docker,
+            image=args.docker_image,
+            memory_limit=args.memory,
+            threads=args.threads,
+            startup_timeout=max(60.0, args.timeout),
+        ) as endpoint_url:
+            report = run_behavioral_probe(
+                endpoint_url,
+                model=args.model,
+                api_key=args.api_key,
+                suite=args.suite,
+                custom_scenarios=args.scenarios,
+                scenario_filter=args.scenario,
+                strict=args.strict,
+                timeout=args.timeout,
+                max_turns=args.max_turns,
+                max_tokens=args.max_tokens,
+                target_label=f"docker-aquarium:{Path(args.docker).name}",
+            )
+    else:
+        report = run_behavioral_probe(
+            args.endpoint,
+            model=args.model,
+            api_key=args.api_key,
+            suite=args.suite,
+            custom_scenarios=args.scenarios,
+            scenario_filter=args.scenario,
+            strict=args.strict,
+            timeout=args.timeout,
+            max_turns=args.max_turns,
+            max_tokens=args.max_tokens,
+            allow_remote=args.allow_remote,
+        )
+
+    if args.format == "json":
+        out = json.dumps(report.to_dict(), indent=2, ensure_ascii=False)
+    elif args.format == "sarif":
+        out = json.dumps(report_to_sarif(report.to_scan_report()), indent=2, ensure_ascii=False)
+    else:
+        out = format_probe_text(report)
+    _write_output(out, args.output)
+    return 0 if report.passed else 1
+
+
+def _cmd_fingerprint(args: argparse.Namespace) -> int:
+    logit_dict = None
+    if args.endpoint:
+        lf = capture_logit_fingerprint(
+            args.endpoint,
+            model=args.model,
+            api_key=args.api_key,
+            timeout=args.timeout,
+            allow_remote=args.allow_remote,
+        )
+        logit_dict = lf.to_dict()
+
+    fp = build_weight_fingerprint(args.path, logit_fingerprint=logit_dict)
+
+    findings = []
+    if args.baseline:
+        base_data = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+        if not isinstance(base_data, dict):
+            raise ValueError("Baseline fingerprint JSON must be an object")
+        baseline_fp = WeightFingerprint.from_dict(base_data)
+        findings = compare_fingerprints(fp, baseline_fp)
+
+    if args.format == "json":
+        payload = fp.to_dict()
+        if args.baseline:
+            threshold = Severity.MEDIUM if args.strict else Severity.HIGH
+            payload["comparison"] = {
+                "baseline": args.baseline,
+                "passed": all(f.severity.rank < threshold.rank for f in findings),
+                "finding_count": len(findings),
+                "findings": [f.to_dict() for f in findings],
+            }
+        out = json.dumps(payload, indent=2, ensure_ascii=False)
+    else:
+        out = format_fingerprint_text(fp, findings=findings, baseline_path=args.baseline)
+
+    _write_output(out, args.output)
+    if args.baseline:
+        threshold = Severity.MEDIUM if args.strict else Severity.HIGH
+        return 0 if all(f.severity.rank < threshold.rank for f in findings) else 1
+    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -120,6 +251,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 out = format_scan_text(report)
             _write_output(out, args.output)
             return 0 if report.passed else 1
+
+        if args.command == "probe":
+            return _cmd_probe(args)
+
+        if args.command == "fingerprint":
+            return _cmd_fingerprint(args)
 
         if args.command == "sbom":
             report = scan_model(args.path, verify_repo=args.verify_repo)
@@ -147,7 +284,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(format_inspect_text(fmt))
             return 0
 
-    except (FileNotFoundError, OSError, ValueError, GGUFFormatError, SafetensorsFormatError) as exc:
+    except (
+        FileNotFoundError,
+        OSError,
+        ValueError,
+        GGUFFormatError,
+        SafetensorsFormatError,
+        SandboxClientError,
+        DockerAquariumError,
+    ) as exc:
         print(f"[gguf-shield error] {exc}", file=sys.stderr)
         return 2
 
