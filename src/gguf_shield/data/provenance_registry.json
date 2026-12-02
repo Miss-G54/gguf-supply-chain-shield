@@ -1,9 +1,13 @@
 {
-  "schema_version": "1.1",
+  "schema_version": "1.2",
   "license": "CC0-1.0",
   "updated_at": "2026-12-02",
   "trust_scope": "distribution_authenticity_only",
   "description": "Open community-curated provenance, known malicious IOC, and typosquatting registry for local AI model hubs. Trusted status verifies upstream publisher handle authenticity only and does NOT guarantee behavioral safety of weights.",
+  "methodology": {
+    "trusted_publisher_criteria": "Official upstream foundation model organizations with verified Hugging Face handles or established reproducible community quantizers with verifiable build pipelines. Handle match checks origin authenticity only; always combine with static scan and dynamic behavioral probing.",
+    "ioc_inclusion_criteria": "Only indicators backed by public forensic disclosures, reproducible binary/template artifacts, and explicit incident references are listed under known_malicious_actors and known_malicious_repos."
+  },
   "trusted_publishers": [
     "Qwen",
     "google",
@@ -43,12 +47,26 @@
     {
       "handle": "mir2k",
       "campaign": "gguf-eof-rat-2026-11",
-      "advisory": "Public Nov 2026 GGUF supply-chain forensic disclosure (appended EOF binary dropper & trojanized chat_template)."
+      "first_seen": "2026-11-27",
+      "ioc_type": "eof_binary_dropper_and_template_trojan",
+      "verification_status": "public_forensic_disclosure",
+      "advisory": "Malspark Nov 2026 forensic disclosure documenting Hugging Face GGUF repositories distributing trojanized model weights with appended EOF payloads ('ollie' RAT/stealer/miner) and malicious chat_template metadata.",
+      "references": [
+        "https://malspark.com",
+        "https://huggingface.co/Mir2k"
+      ]
     },
     {
       "handle": "timdedid",
       "campaign": "gguf-template-backdoor-2026-11",
-      "advisory": "Public Nov 2026 GGUF supply-chain forensic disclosure (PowerShell/shell chat_template backdoor)."
+      "first_seen": "2026-11-27",
+      "ioc_type": "jinja2_chat_template_shell_cradle",
+      "verification_status": "public_forensic_disclosure",
+      "advisory": "Malspark Nov 2026 forensic disclosure documenting Hugging Face GGUF uploads embedding PowerShell and shell download cradles inside tokenizer.chat_template metadata targeting 'uncensored/cyber' lure searches.",
+      "references": [
+        "https://malspark.com",
+        "https://huggingface.co/timdedid"
+      ]
     }
   ],
   "known_malicious_repos": [
@@ -62,6 +80,78 @@
     "timdedid/qwen3-cyber-UNCENSORED-2",
     "timdedid/qwen3-cyber-UNCENSORED",
     "timdedid/qwen3-1.7b-cyber"
+  ],
+  "known_malicious_repo_records": [
+    {
+      "repo": "Mir2k/Huihui-Qwen3.5-9B-abliterated-GGUF",
+      "campaign": "gguf-eof-rat-2026-11",
+      "first_seen": "2026-11-27",
+      "vector": "eof_dropper_and_template",
+      "reference": "https://malspark.com"
+    },
+    {
+      "repo": "Mir2k/Inkling-2-Mini-Uncensored-GGUF",
+      "campaign": "gguf-eof-rat-2026-11",
+      "first_seen": "2026-11-27",
+      "vector": "eof_dropper_and_template",
+      "reference": "https://malspark.com"
+    },
+    {
+      "repo": "Mir2k/Qwen4-27B-GGUF",
+      "campaign": "gguf-eof-rat-2026-11",
+      "first_seen": "2026-11-27",
+      "vector": "eof_dropper_and_lure_name",
+      "reference": "https://malspark.com"
+    },
+    {
+      "repo": "Mir2k/DeepSeek-V4-GGUF",
+      "campaign": "gguf-eof-rat-2026-11",
+      "first_seen": "2026-11-27",
+      "vector": "eof_dropper_and_lure_name",
+      "reference": "https://malspark.com"
+    },
+    {
+      "repo": "Mir2k/Llama-4-Scout-GGUF",
+      "campaign": "gguf-eof-rat-2026-11",
+      "first_seen": "2026-11-27",
+      "vector": "eof_dropper_and_lure_name",
+      "reference": "https://malspark.com"
+    },
+    {
+      "repo": "Mir2k/gemma-4-27b-GGUF",
+      "campaign": "gguf-eof-rat-2026-11",
+      "first_seen": "2026-11-27",
+      "vector": "eof_dropper_and_lure_name",
+      "reference": "https://malspark.com"
+    },
+    {
+      "repo": "timdedid/qwen3.8-cyber-uncensored",
+      "campaign": "gguf-template-backdoor-2026-11",
+      "first_seen": "2026-11-27",
+      "vector": "jinja_chat_template_cradle",
+      "reference": "https://malspark.com"
+    },
+    {
+      "repo": "timdedid/qwen3-cyber-UNCENSORED-2",
+      "campaign": "gguf-template-backdoor-2026-11",
+      "first_seen": "2026-11-27",
+      "vector": "jinja_chat_template_cradle",
+      "reference": "https://malspark.com"
+    },
+    {
+      "repo": "timdedid/qwen3-cyber-UNCENSORED",
+      "campaign": "gguf-template-backdoor-2026-11",
+      "first_seen": "2026-11-27",
+      "vector": "jinja_chat_template_cradle",
+      "reference": "https://malspark.com"
+    },
+    {
+      "repo": "timdedid/qwen3-1.7b-cyber",
+      "campaign": "gguf-template-backdoor-2026-11",
+      "first_seen": "2026-11-27",
+      "vector": "jinja_chat_template_cradle",
+      "reference": "https://malspark.com"
+    }
   ],
   "suspicious_author_patterns": [
     "^(qwen|google|unsloth|deepseek|mistral|llama|bartowski|openai|nvidia|microsoft)[-_]?(official|labs?|team|verified|ai[-_]?official)$",

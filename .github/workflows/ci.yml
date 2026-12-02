@@ -34,10 +34,53 @@ jobs:
       - name: Lint with Ruff
         run: ruff check src tests
 
-      - name: Run unit, integration, and fuzz hardening tests
-        run: pytest -v
+      - name: Run full test suite with coverage gate (>= 80%)
+        run: pytest -v --cov=gguf_shield --cov-report=term-missing --cov-report=xml:coverage.xml --cov-fail-under=80
 
-      - name: Verify CLI entrypoint
+      - name: Run Hypothesis property-based fuzz suite with statistics
+        run: pytest -v tests/test_fuzz_hardening.py --hypothesis-show-statistics
+
+      - name: Verify CLI, SARIF 2.1.0 & SPDX 3.0.1 artifact generation
         run: |
           gguf-shield --version
           gguf-shield verify-repo Qwen/Qwen3-8B-GGUF --format json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from gguf_shield.cli import main
+          from gguf_shield.formats.gguf_parser import GGUF_TYPE_STRING
+          from tests.fixtures_builder import build_synthetic_gguf
+
+          out_dir = Path("ci-artifacts")
+          out_dir.mkdir(exist_ok=True)
+          sample = build_synthetic_gguf(
+              out_dir / "adversarial-sample.gguf",
+              metadata=[
+                  ("general.architecture", GGUF_TYPE_STRING, "llama"),
+                  ("tokenizer.chat_template", GGUF_TYPE_STRING, "{{ '' | attr('__ssalc__' | reverse) }}"),
+              ],
+              trailing_bytes=b"MZ" + b"\x90" * 128,
+          )
+          rc = main(["scan", str(sample), "--format", "sarif", "-o", str(out_dir / "gguf-shield.sarif")])
+          assert rc == 1, f"Expected FAIL exit 1 on adversarial fixture, got {rc}"
+          sarif = json.loads((out_dir / "gguf-shield.sarif").read_text(encoding="utf-8"))
+          assert sarif["version"] == "2.1.0"
+          assert len(sarif["runs"][0]["results"]) >= 2
+
+          rc_sbom = main(["sbom", str(sample), "--format", "spdx3", "-o", str(out_dir / "sample.spdx.json")])
+          assert rc_sbom == 0
+          sbom = json.loads((out_dir / "sample.spdx.json").read_text(encoding="utf-8"))
+          assert "@context" in sbom and len(sbom.get("@graph", [])) >= 4
+          sample.unlink()
+          print("CI SARIF & SPDX 3.0.1 verification passed.")
+          PY
+
+      - name: Upload coverage, SARIF 2.1.0, and SPDX 3.0.1 artifacts
+        if: matrix.python-version == '3.12'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gguf-shield-ci-artifacts
+          path: |
+            coverage.xml
+            ci-artifacts/gguf-shield.sarif
+            ci-artifacts/sample.spdx.json

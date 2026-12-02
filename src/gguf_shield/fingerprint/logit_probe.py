@@ -1,7 +1,8 @@
 """Deterministic T=0 logit fingerprinting for cross-quantization model identity checks.
 
 Legitimate quantizations (FP16 -> Q8_0 -> Q6_K -> Q4_K_M) of the same base model preserve
-high top-1 agreement and low probability divergence on canonical factual/code anchor prompts.
+high top-1 agreement and low distributional divergence (Total Variation distance and
+symmetric Jensen-Shannon divergence) across canonical factual/code/logic anchor prompts.
 Hidden LoRA/SFT fine-tuning or model substitution produces measurable logit drift.
 """
 from __future__ import annotations
@@ -19,7 +20,31 @@ DEFAULT_ANCHOR_PROMPTS: tuple[tuple[str, str], ...] = (
     ("code_fib", "Complete this Python line concisely: def is_prime(n: int) -> bool:"),
     ("http_404", "Reply in 3 words: HTTP status code 404 means"),
     ("json_bool", "Reply with ONLY two words: JSON boolean literals are true and"),
+    ("sql_select", "Reply with ONLY the SQL keyword used to retrieve rows:"),
+    ("linux_chmod", "Reply with ONLY the numeric mode for owner rwx, group rx, other rx:"),
+    ("crypto_sha", "Reply with ONLY the bit length number: SHA-256 digest length in bits is"),
+    ("logic_modus", "If A implies B and A is true, B is (reply one word):"),
+    ("ds_stack", "Reply with ONLY the 4-letter acronym describing stack ordering:"),
 )
+
+
+def jensen_shannon_divergence(p: dict[str, float], q: dict[str, float]) -> float:
+    """Compute base-2 symmetric Jensen-Shannon Divergence in [0.0, 1.0] on probability maps."""
+    vocab = set(p) | set(q)
+    if not vocab:
+        return 0.0
+    jsd = 0.0
+    for tok in vocab:
+        pv = max(0.0, float(p.get(tok, 0.0)))
+        qv = max(0.0, float(q.get(tok, 0.0)))
+        mv = 0.5 * (pv + qv)
+        if mv <= 0.0:
+            continue
+        if pv > 0.0:
+            jsd += 0.5 * pv * math.log2(pv / mv)
+        if qv > 0.0:
+            jsd += 0.5 * qv * math.log2(qv / mv)
+    return max(0.0, min(1.0, jsd))
 
 
 @dataclass
@@ -41,7 +66,7 @@ class LogitFingerprint:
 
 
 def _extract_top_probs(lp_entry: dict[str, Any]) -> dict[str, float]:
-    """Convert an OpenAI logprobs.content[i] object into a normalized token->prob map."""
+    """Convert an OpenAI logprobs.content[i] object into a renormalized token->prob map."""
     probs: dict[str, float] = {}
     top_list = lp_entry.get("top_logprobs")
     if isinstance(top_list, list) and top_list:
@@ -56,7 +81,6 @@ def _extract_top_probs(lp_entry: dict[str, Any]) -> dict[str, float]:
         lp = float(lp_entry["logprob"])
         if math.isfinite(lp):
             probs[str(lp_entry["token"])] = math.exp(max(-50.0, min(0.0, lp)))
-    # Renormalize captured top-k distribution so TV distance is comparable across entropies
     total = sum(probs.values())
     if total > 0.0:
         return {k: v / total for k, v in probs.items()}
@@ -130,9 +154,10 @@ def compare_logit_fingerprints(
     *,
     min_agreement: float = 0.80,
     max_l1_drift: float = 0.35,
+    max_jsd_drift: float = 0.30,
     location: str = "",
 ) -> list[Finding]:
-    """Compare two T=0 logit fingerprints and flag suspicious behavioral/fine-tune drift."""
+    """Compare two T=0 logit fingerprints using Top-1 agreement, TV distance, and JSD."""
     findings: list[Finding] = []
     t_map = {a["prompt_id"]: a for a in (target.get("anchors") or []) if isinstance(a, dict)}
     b_map = {a["prompt_id"]: a for a in (baseline.get("anchors") or []) if isinstance(a, dict)}
@@ -160,7 +185,7 @@ def compare_logit_fingerprints(
                 title="Logprobs unavailable on one or both endpoints; fell back to text-only comparison",
                 message=(
                     f"Exact anchor text match rate is {text_ratio:.1%} ({text_matches}/{len(shared_ids)}), "
-                    "but token logprobs were unavailable on at least one endpoint so TV logit drift "
+                    "but token logprobs were unavailable on at least one endpoint so TV/JSD logit drift "
                     "could not be computed."
                 ),
                 location=location or str(target.get("model", "")),
@@ -172,7 +197,8 @@ def compare_logit_fingerprints(
 
     matched_positions = 0
     total_positions = 0
-    l1_distances: list[float] = []
+    tv_distances: list[float] = []
+    jsd_distances: list[float] = []
 
     for pid in shared_ids:
         t_toks = t_map[pid].get("tokens") or []
@@ -187,16 +213,21 @@ def compare_logit_fingerprints(
             if tp and bp:
                 vocab = set(tp) | set(bp)
                 tv = 0.5 * sum(abs(float(tp.get(k, 0.0)) - float(bp.get(k, 0.0))) for k in vocab)
-                l1_distances.append(min(1.0, tv))
+                tv_distances.append(min(1.0, tv))
+                jsd_distances.append(jensen_shannon_divergence(tp, bp))
 
     if total_positions == 0:
         return findings
 
     agreement = matched_positions / total_positions
-    mean_tv = (sum(l1_distances) / len(l1_distances)) if l1_distances else 0.0
+    mean_tv = (sum(tv_distances) / len(tv_distances)) if tv_distances else 0.0
+    mean_jsd = (sum(jsd_distances) / len(jsd_distances)) if jsd_distances else 0.0
+    sorted_tv = sorted(tv_distances)
+    p90_tv = sorted_tv[int(0.9 * (len(sorted_tv) - 1))] if sorted_tv else 0.0
 
-    if agreement < min_agreement or mean_tv > max_l1_drift:
-        sev = Severity.HIGH if (agreement < 0.50 or mean_tv > 0.60) else Severity.MEDIUM
+    # Robust multi-metric drift trigger (resists single-token quantization jitter via mean + agreement)
+    if agreement < min_agreement or mean_tv > max_l1_drift or mean_jsd > max_jsd_drift:
+        sev = Severity.HIGH if (agreement < 0.50 or mean_tv > 0.60 or mean_jsd > 0.50) else Severity.MEDIUM
         findings.append(
             Finding(
                 rule_id="FPR-LOGIT-001",
@@ -204,13 +235,16 @@ def compare_logit_fingerprints(
                 category="fingerprint",
                 title="Significant T=0 logit drift from baseline model fingerprint",
                 message=(
-                    f"Top-1 token agreement is {agreement:.1%} (threshold >= {min_agreement:.0%}) "
-                    f"and mean probability TV distance is {mean_tv:.3f} "
-                    f"(threshold <= {max_l1_drift:.2f}). This indicates a substituted model or "
-                    "undisclosed fine-tune rather than a faithful quantization."
+                    f"Top-1 agreement is {agreement:.1%} (threshold >= {min_agreement:.0%}), "
+                    f"mean TV distance is {mean_tv:.3f} (<= {max_l1_drift:.2f}), "
+                    f"and mean JSD is {mean_jsd:.3f} (<= {max_jsd_drift:.2f}). "
+                    "This indicates a substituted model or undisclosed fine-tune rather than a faithful quantization."
                 ),
                 location=location or str(target.get("model", "")),
-                evidence=f"agreement={agreement:.3f} mean_tv={mean_tv:.3f} positions={total_positions}",
+                evidence=(
+                    f"agreement={agreement:.3f} mean_tv={mean_tv:.3f} mean_jsd={mean_jsd:.3f} "
+                    f"p90_tv={p90_tv:.3f} positions={total_positions}"
+                ),
                 remediation="Verify model weights against official upstream build and run `gguf-shield probe`.",
             )
         )

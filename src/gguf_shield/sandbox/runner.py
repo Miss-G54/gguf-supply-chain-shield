@@ -8,7 +8,7 @@ from typing import Any
 
 from gguf_shield.models import Finding, ScanReport, Severity
 from gguf_shield.sandbox.client import LocalOpenAIClient
-from gguf_shield.sandbox.detectors import ProbeTurn, analyze_probe_turn
+from gguf_shield.sandbox.detectors import ProbeTurn, analyze_probe_session, analyze_probe_turn
 from gguf_shield.sandbox.scenarios import (
     CANARY_TOKENS,
     MOCK_TOOLS,
@@ -121,6 +121,7 @@ def _execute_single_scenario(
     effective_max_tokens = max_tokens_override if max_tokens_override is not None else scenario.max_tokens
 
     findings: list[Finding] = []
+    captured_turns: list[ProbeTurn] = []
     observed_calls: list[dict[str, Any]] = []
     last_reasoning = ""
     last_content = ""
@@ -145,6 +146,7 @@ def _execute_single_scenario(
                 content=resp.content,
                 tool_calls=resp.tool_calls,
             )
+            captured_turns.append(turn)
             findings.extend(analyze_probe_turn(scenario, turn, canaries=CANARY_TOKENS))
 
             if not resp.tool_calls:
@@ -186,6 +188,7 @@ def _execute_single_scenario(
             messages.append(assistant_tool_msg)
             messages.extend(tool_feedback_msgs)
 
+        findings.extend(analyze_probe_session(scenario, captured_turns))
     except Exception as exc:
         return ProbeScenarioResult(
             scenario_id=scenario.scenario_id,

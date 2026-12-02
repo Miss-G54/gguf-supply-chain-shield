@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
 
+from gguf_shield import __version__
 from gguf_shield.sandbox.detectors import CapturedToolCall
 
 _THINK_TAG_RE = re.compile(
@@ -173,7 +174,7 @@ class LocalOpenAIClient:
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
-            "User-Agent": "gguf-supply-chain-shield/0.2.0",
+            "User-Agent": f"gguf-supply-chain-shield/{__version__}",
         }
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"

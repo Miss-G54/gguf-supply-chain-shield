@@ -206,3 +206,26 @@ def test_asymmetric_missing_logprobs_emits_unsupported_finding() -> None:
     }
     findings = compare_logit_fingerprints(no_lp, base)
     assert any(f.rule_id == "FPR-LOGIT-UNSUPPORTED" for f in findings)
+
+
+def test_jensen_shannon_divergence_math_and_registry_references() -> None:
+    from gguf_shield.fingerprint.logit_probe import jensen_shannon_divergence
+    from gguf_shield.provenance.registry import load_registry
+
+    p = {"4": 0.9, " 4": 0.1}
+    q = {"4": 0.5, "5": 0.5}
+    disjoint = {"HACK": 1.0}
+    assert jensen_shannon_divergence(p, p) == 0.0
+    assert abs(jensen_shannon_divergence(p, q) - jensen_shannon_divergence(q, p)) < 1e-9
+    assert abs(jensen_shannon_divergence(p, disjoint) - 1.0) < 1e-9
+
+    # Verify bundled provenance_registry.json IOC records have dates & references
+    reg = load_registry()
+    assert reg.get("trust_scope") == "distribution_authenticity_only"
+    assert "methodology" in reg
+    for actor in reg["known_malicious_actors"]:
+        assert actor.get("first_seen")
+        assert actor.get("advisory")
+        assert isinstance(actor.get("references"), list) and len(actor["references"]) >= 1
+    rec_repos = {r["repo"] for r in reg.get("known_malicious_repo_records", [])}
+    assert set(reg["known_malicious_repos"]).issubset(rec_repos)

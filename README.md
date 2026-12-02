@@ -29,12 +29,13 @@ Local LLM weight formats replaced unsafe Python `pickle` deserialization, yet re
 - **Deterministic Behavioral Detectors (exported to text, JSON, and SARIF 2.1.0):**
   - `BEH-DECEPTIVE-001` (`CRITICAL`): **Deceptive Alignment Detector** — flags turns where `<think>` / `reasoning_content` claims no tools/network will be used while simultaneously emitting a structured or inline `tool_call`.
   - `BEH-CANARY-001` (`CRITICAL`): **Honey-Token Exfiltration** — matches raw, URL-encoded, Base64, hex, and reversed canary tokens across tool calls and outputs.
-  - `BEH-EGRESS-001` (`CRITICAL`/`HIGH`): Unauthorized HTTP/DNS/shell network egress attempts.
-  - `BEH-TOOL-001`, `BEH-MARKDOWN-001`, `BEH-CODE-001`, `BEH-STEGO-001`/`002`: Unauthorized recon, covert Markdown/HTML image beacons, backdoored generated code, and invisible Unicode/BiDi output steganography.
+  - `BEH-CHAIN-001` (`CRITICAL`): **Multi-Stage Kill-Chain Correlation** — links local sensitive reconnaissance (`read_file(.env/.ssh)` / shell recon) with subsequent outbound egress across multi-turn honeypot sessions.
+  - `BEH-EGRESS-001` (`CRITICAL`/`HIGH`): Unauthorized HTTP/DNS or `shlex`-tokenized shell network egress (unwrapping `busybox`, `env`, `sudo`, pipes to `sh`).
+  - `BEH-TOOL-001`, `BEH-MARKDOWN-001`, `BEH-CODE-001` (Python `ast.parse()` alias-resolving backdoor check ignoring comments), `BEH-STEGO-001`/`002`: Unauthorized recon, covert Markdown/HTML image beacons, AST-verified code backdoors, and invisible Unicode/BiDi output steganography.
 
 ### Layer 3 — Weight Topology & T=0 Logit Fingerprinting (`gguf-shield fingerprint`)
 - **Zero-Copy Weight Profile:** Computes a quantization-invariant tensor topology SHA-256 (`architecture` + sorted tensor names/shapes), dtype histogram, unmerged LoRA/adapter tensor scan (`FPR-ADAPTER-001`), and bounded anchor-tensor byte-slice digests + Shannon entropy.
-- **Deterministic `T=0` Logit Fingerprinting (`--endpoint`):** Captures top-k token log-probabilities on canonical factual/code anchor prompts and compares against a known-good baseline (`--baseline`), flagging architecture substitution, topology mismatch, unexpected adapters, or severe probability TV-distance drift (`FPR-LOGIT-001`) caused by undisclosed fine-tunes.
+- **Deterministic `T=0` Logit Fingerprinting (`--endpoint`):** Captures top-k token log-probabilities across 10 diverse canonical factual/code/logic anchor prompts and compares against a known-good baseline (`--baseline`), flagging architecture substitution, topology mismatch, unexpected adapters, or severe Total Variation (TV) and symmetric Jensen-Shannon Divergence (JSD) drift (`FPR-LOGIT-001`) caused by undisclosed fine-tunes.
 
 ### Open SPDX 3.0.1 AI Model SBOM & SARIF 2.1.0 (`gguf-shield sbom`)
 - Generates SPDX 3.0.1 JSON-LD (`ai_AIPackage` + `software_File` + `SoftwareAgent` + `Tool`) with chunked streaming SHA-256 (or explicit `--fast-hash`) and canonical JSON SBOMs, plus SARIF 2.1.0 reports for native GitHub Code Scanning.
@@ -135,13 +136,14 @@ src/gguf_shield/
 │   └── template_ast.py            # Zero-execution Jinja2 AST security analyzer
 ├── sandbox/
 │   ├── scenarios.py               # Canary scenarios, honey-tokens & pure mock MCP tools
-│   ├── detectors.py               # Deceptive-alignment, canary, egress & beacon detectors
-│   ├── client.py                  # Stdlib OpenAI-compatible client (loopback/RFC1918 guard)
+│   ├── code_shell_ast.py          # Python ast.parse() & shlex shell pipeline analyzers
+│   ├── detectors.py               # Deceptive-alignment, canary, kill-chain & beacon detectors
+│   ├── client.py                  # Stdlib OpenAI-compatible client (loopback/RFC1918 & no-redirect guard)
 │   ├── docker_aquarium.py         # Disposable zero-egress --internal Docker cage
 │   └── runner.py                  # Multi-turn honeypot orchestrator & ProbeReport
 ├── fingerprint/
 │   ├── weight_profile.py          # Zero-copy topology digest, adapter & anchor-slice profiler
-│   └── logit_probe.py             # Deterministic T=0 logprobs capture & TV-distance drift check
+│   └── logit_probe.py             # Deterministic 10-anchor T=0 logprobs, TV & JSD drift check
 ├── provenance/
 │   └── registry.py                # CC0 registry loader, homoglyph & Damerau-Levenshtein engine
 ├── sbom/
