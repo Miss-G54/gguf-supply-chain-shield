@@ -66,3 +66,30 @@ def test_safetensors_rejects_huge_header_dos(tmp_path: Path) -> None:
     p.write_bytes(struct.pack("<Q", 500 * 1024 * 1024) + b"{}")
     with pytest.raises(SafetensorsFormatError):
         inspect_safetensors(p)
+
+
+def test_safetensors_handles_extreme_dims_and_rejects_bool_fields(tmp_path: Path) -> None:
+    giant_dim = 10**3000
+    huge_shape = build_synthetic_safetensors(
+        tmp_path / "giant_shape.safetensors",
+        header={"w": {"dtype": "F32", "shape": [giant_dim, giant_dim], "data_offsets": [0, 16]}},
+        data_bytes=b"\x00" * 16,
+    )
+    rep = inspect_safetensors(huge_shape)
+    assert any(f.rule_id == "ST-TENSOR-SIZE" for f in rep.findings)
+
+    too_many_dims = build_synthetic_safetensors(
+        tmp_path / "many_dims.safetensors",
+        header={"w": {"dtype": "F32", "shape": [1] * 40, "data_offsets": [0, 4]}},
+        data_bytes=b"\x00" * 4,
+    )
+    with pytest.raises(SafetensorsFormatError):
+        inspect_safetensors(too_many_dims)
+
+    bool_shape = build_synthetic_safetensors(
+        tmp_path / "bool_shape.safetensors",
+        header={"w": {"dtype": "F32", "shape": [True, 2], "data_offsets": [0, 8]}},
+        data_bytes=b"\x00" * 8,
+    )
+    with pytest.raises(SafetensorsFormatError):
+        inspect_safetensors(bool_shape)

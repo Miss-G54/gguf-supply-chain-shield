@@ -18,10 +18,11 @@
 | **Template RCE / Prompt Bombs** | PowerShell/`curl \| sh` cradles, conditional `[SYSTEM DIRECTIVE]` logic bombs, Unicode Tag smuggling (`U+E0000..U+E007F`), Base64-encoded cradles | AST + Unicode stego + decoded Base64 payload audit (`TPL-EXEC-001`, `TPL-INJ-001`, `TPL-UNI-001`, `TPL-OBF-001`) |
 | **Publisher Typosquatting & IOCs** | Known malicious handles, homoglyph/leetspeak clones (`unsl0th`, `goog1e`, Cyrillic confusables), Levenshtein lookalikes | CC0 provenance registry + Damerau-Levenshtein & confusable skeleton engine (`PROV-IOC-*`, `PROV-TYPO-*`) |
 
-## Out of Scope
+## Honest Scope & Out-of-Scope Boundaries
 
-- Weight-space backdoors / neural trojans encoded solely in floating-point matrix values (which require behavioral evaluation rather than static packaging inspection).
-- Runtime memory safety vulnerabilities inside third-party inference engines themselves.
+- `gguf-shield scan` covers Layer 1 (binary bounds, EOF droppers, Jinja2 AST, publisher provenance); weight-space behavioral trojans and drift are addressed by Layer 2 (`gguf-shield probe` zero-egress Aquarium sandbox) and Layer 3 (`gguf-shield fingerprint` topology & T=0 logit drift).
+- No finite static or canary probe can mathematically prove the absence of ultra-rare trigger-conditioned neural backdoors (e.g., 1-in-100,000 secret passphrases) baked into weights — always combine pre-load scanning with zero-egress container isolation and strict tool allowlists.
+- Runtime memory safety vulnerabilities inside third-party C/C++ inference engines themselves remain out of scope.
 
 ## Reporting a Vulnerability or Bypass
 

@@ -113,7 +113,11 @@ def test_hypothesis_gguf_tensor_table_bounds_and_overflows(
         st.sampled_from([0, 1, 1 << 30, (1 << 63) - 1, (1 << 64) - 1]),
     ),
     dtype=st.sampled_from(["F32", "F16", "BF16", "I8", "BOOL", "INVALID_DTYPE", ""]),
-    shape=st.lists(st.integers(min_value=-4, max_value=1 << 30), min_size=0, max_size=4),
+    shape=st.one_of(
+        st.lists(st.integers(min_value=-4, max_value=1 << 30), min_size=0, max_size=4),
+        st.just([10**3000, 10**3000]),
+        st.lists(st.integers(min_value=1, max_value=2), min_size=33, max_size=40),
+    ),
     start_off=st.integers(min_value=-64, max_value=1 << 40),
     end_off=st.integers(min_value=-64, max_value=1 << 40),
     trailing=st.binary(min_size=0, max_size=128),

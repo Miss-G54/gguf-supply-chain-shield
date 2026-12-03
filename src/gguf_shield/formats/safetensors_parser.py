@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import math
 import struct
 from pathlib import Path
 from typing import Any
@@ -11,6 +10,8 @@ from gguf_shield.formats.binary_utils import inspect_trailing_eof
 from gguf_shield.models import Finding, FormatReport, Severity, TensorInfo
 
 MAX_SAFETENSORS_HEADER_BYTES = 100 * 1024 * 1024  # 100 MiB per Hugging Face spec
+MAX_SAFETENSORS_DIMS = 32
+MAX_SAFETENSORS_EXPECTED_BYTES = 1 << 64
 
 SAFETENSORS_DTYPE_BITS: dict[str, int] = {
     "BOOL": 8,
@@ -42,11 +43,24 @@ def _expected_nbytes(dtype: str, shape: tuple[int, ...]) -> tuple[int | None, bo
         return None, False
     if any(d == 0 for d in shape):
         return 0, True
-    nelements = math.prod(shape) if shape else 1
+    nelements = 1
+    for dim in shape:
+        nelements *= dim
+        if nelements * bits > MAX_SAFETENSORS_EXPECTED_BYTES * 8:
+            return -1, True
     total_bits = nelements * bits
     if total_bits % 8 != 0:
         return (total_bits + 7) // 8, True
     return total_bits // 8, True
+
+
+def _is_nonneg_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool) and val >= 0
+
+
+def _format_shape_summary(shape: tuple[int, ...]) -> str:
+    parts = [f">2^64({d.bit_length()}b)" if d > (1 << 64) else str(d) for d in shape]
+    return "[" + ", ".join(parts) + "]"
 
 
 def inspect_safetensors(path: str | Path) -> FormatReport:
@@ -120,10 +134,11 @@ def inspect_safetensors(path: str | Path) -> FormatReport:
             raw_offsets = entry.get("data_offsets")
             if (
                 not isinstance(raw_shape, list)
-                or not all(isinstance(d, int) and d >= 0 for d in raw_shape)
+                or len(raw_shape) > MAX_SAFETENSORS_DIMS
+                or not all(_is_nonneg_int(d) for d in raw_shape)
                 or not isinstance(raw_offsets, list)
                 or len(raw_offsets) != 2
-                or not all(isinstance(o, int) and o >= 0 for o in raw_offsets)
+                or not all(_is_nonneg_int(o) for o in raw_offsets)
             ):
                 raise SafetensorsFormatError(
                     f"Tensor {name!r} has malformed shape or data_offsets"
@@ -158,7 +173,12 @@ def inspect_safetensors(path: str | Path) -> FormatReport:
                         location=f"tensor:{name}",
                     )
                 )
-            elif expected is not None and span != expected:
+            elif expected is not None and (expected == -1 or span != expected):
+                req_desc = (
+                    "more than 2^64 bytes (overflows 64-bit bounds)"
+                    if expected == -1
+                    else f"{expected} bytes"
+                )
                 findings.append(
                     Finding(
                         rule_id="ST-TENSOR-SIZE",
@@ -166,8 +186,8 @@ def inspect_safetensors(path: str | Path) -> FormatReport:
                         category="binary_structure",
                         title="Tensor data_offsets byte span disagrees with dtype * shape",
                         message=(
-                            f"Tensor {name!r} ({dtype}, shape={list(shape)}) declares {span} bytes "
-                            f"but dtype*shape requires {expected} bytes."
+                            f"Tensor {name!r} ({dtype}, shape={_format_shape_summary(shape)}) "
+                            f"declares {span} bytes but dtype*shape requires {req_desc}."
                         ),
                         location=f"tensor:{name}",
                     )

@@ -195,3 +195,20 @@ def test_if_branch_bindings_do_not_leak_and_subscript_content_trigger_caught() -
         "{{ messages[0] | attr(key) }}"
     )
     assert analyze_chat_template(tpl_scoped) == []
+
+
+def test_catches_reflection_via_kwargs_dynamic_map_and_conditional_reassignment() -> None:
+    kwargs_dunder = "{{ items | selectattr(attribute='__globals__') | list }}"
+    assert any(f.rule_id == "TPL-SSTI-003" and f.severity == Severity.CRITICAL for f in analyze_chat_template(kwargs_dunder))
+
+    kwargs_dyn = "{{ items | map(attribute=dyn_var) | list }}"
+    assert any(f.rule_id == "TPL-SSTI-003" and f.severity == Severity.HIGH for f in analyze_chat_template(kwargs_dyn))
+
+    map_attr_dyn = "{{ items | map('attr', dyn_var) | list }}"
+    assert any(f.rule_id == "TPL-SSTI-003" and f.severity == Severity.HIGH for f in analyze_chat_template(map_attr_dyn))
+
+    cond_taint = "{% set key = 'content' %}{% if cond %}{% set key = user_input %}{% endif %}{{ msg | attr(key) }}"
+    assert any(f.rule_id == "TPL-SSTI-003" and f.severity == Severity.HIGH for f in analyze_chat_template(cond_taint))
+
+    benign_select = "{{ messages | selectattr('role', 'equalto', 'user') | map(attribute='content') | list }}"
+    assert analyze_chat_template(benign_select) == []

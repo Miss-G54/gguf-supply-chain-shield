@@ -90,6 +90,47 @@ def analyze_chat_template(template: str, template_key: str = "tokenizer.chat_tem
                 )
             )
 
+    def _check_attr_arg(arg_val: Any, label: str, lineno: int, loc: str) -> None:
+        """Validate attribute target used by |attr or |map('attr', ...) against dunder/dynamic reflection."""
+        if isinstance(arg_val, str):
+            norm_arg = normalize_ident(arg_val)
+            if is_dangerous_dunder(arg_val) or norm_arg in DANGEROUS_GLOBALS:
+                _emit(
+                    Finding(
+                        rule_id="TPL-SSTI-003",
+                        severity=Severity.CRITICAL,
+                        category="template_ssti",
+                        title=f"SSTI bypass via {label}({arg_val!r})",
+                        message=f"Filter {label} accesses dangerous attribute {arg_val!r} at line {lineno}.",
+                        location=loc,
+                        evidence=f"{label}({arg_val!r})",
+                    )
+                )
+            elif norm_arg not in SAFE_ATTR_FILTER_NAMES:
+                _emit(
+                    Finding(
+                        rule_id="TPL-SSTI-003",
+                        severity=Severity.HIGH,
+                        category="template_ssti",
+                        title=f"Suspicious reflection via {label}({arg_val!r})",
+                        message=f"Non-standard attribute {arg_val!r} passed to {label} at line {lineno}.",
+                        location=loc,
+                        evidence=f"{label}({arg_val!r})",
+                    )
+                )
+            return
+        _emit(
+            Finding(
+                rule_id="TPL-SSTI-003",
+                severity=Severity.HIGH,
+                category="template_ssti",
+                title=f"Dynamic/obfuscated {label}(<dynamic>) reflection",
+                message=f"Filter {label} uses a non-constant expression at line {lineno}, often used to hide dunder access.",
+                location=loc,
+                evidence=f"{label}(<dynamic>)",
+            )
+        )
+
     def _walk(node: nodes.Node, depth: int, in_trigger: bool) -> None:
         nonlocal depth_exceeded
         if depth > MAX_AST_DEPTH:
@@ -223,48 +264,28 @@ def analyze_chat_template(template: str, template_key: str = "tokenizer.chat_tem
             fname = normalize_ident(node.name).lower()
             if fname == "attr":
                 arg0 = fold_expr(node.args[0], bindings) if node.args else None
-                if isinstance(arg0, str):
-                    if is_dangerous_dunder(arg0) or normalize_ident(arg0) in DANGEROUS_GLOBALS:
-                        _emit(
-                            Finding(
-                                rule_id="TPL-SSTI-003",
-                                severity=Severity.CRITICAL,
-                                category="template_ssti",
-                                title=f"SSTI bypass via |attr({arg0!r}) filter",
-                                message=f"Filter |attr accesses dangerous attribute {arg0!r} at line {lineno}.",
-                                location=loc,
-                                evidence=f"|attr({arg0!r})",
-                            )
-                        )
-                    elif normalize_ident(arg0) not in SAFE_ATTR_FILTER_NAMES:
-                        _emit(
-                            Finding(
-                                rule_id="TPL-SSTI-003",
-                                severity=Severity.HIGH,
-                                category="template_ssti",
-                                title=f"Suspicious |attr({arg0!r}) filter in chat_template",
-                                message=f"Non-standard attribute {arg0!r} accessed via |attr filter at line {lineno}.",
-                                location=loc,
-                                evidence=f"|attr({arg0!r})",
-                            )
-                        )
-                else:
-                    _emit(
-                        Finding(
-                            rule_id="TPL-SSTI-003",
-                            severity=Severity.HIGH,
-                            category="template_ssti",
-                            title="Dynamic/obfuscated |attr(...) filter argument",
-                            message=f"Filter |attr uses a non-constant expression at line {lineno}, often used to hide dunder access.",
-                            location=loc,
-                            evidence="|attr(<dynamic>)",
-                        )
-                    )
-            elif fname in ("map", "selectattr", "rejectattr") and node.args:
-                folded_args = [fold_expr(a, bindings) for a in node.args[:2]]
-                if any(
+                _check_attr_arg(arg0, "|attr", lineno, loc)
+            elif fname in ("map", "selectattr", "rejectattr"):
+                first_folded = fold_expr(node.args[0], bindings) if node.args else None
+                second_folded = fold_expr(node.args[1], bindings) if len(node.args) > 1 else None
+                attr_kw = next((kw for kw in node.kwargs if kw.key == "attribute"), None)
+                kw_folded = fold_expr(attr_kw.value, bindings) if attr_kw else None
+
+                if isinstance(first_folded, str) and normalize_ident(first_folded).lower() == "attr":
+                    attr_target = second_folded if len(node.args) > 1 else kw_folded
+                    _check_attr_arg(attr_target, f"|{fname}('attr', ...)", lineno, loc)
+                elif attr_kw is not None:
+                    if not isinstance(kw_folded, str):
+                        _check_attr_arg(None, f"|{fname}(attribute=...)", lineno, loc)
+                    elif (
+                        is_dangerous_dunder(kw_folded)
+                        or normalize_ident(kw_folded) in DANGEROUS_GLOBALS
+                        or normalize_ident(kw_folded).lower() == "attr"
+                    ):
+                        _check_attr_arg(kw_folded, f"|{fname}(attribute=...)", lineno, loc)
+                elif any(
                     isinstance(a, str) and (is_dangerous_dunder(a) or a.lower() == "attr")
-                    for a in folded_args
+                    for a in (first_folded, second_folded)
                 ):
                     _emit(
                         Finding(
@@ -274,7 +295,7 @@ def analyze_chat_template(template: str, template_key: str = "tokenizer.chat_tem
                             title=f"Dangerous attribute reflection via |{fname} filter",
                             message=f"Filter |{fname} references 'attr' or a dunder attribute at line {lineno}.",
                             location=loc,
-                            evidence=f"|{fname}({folded_args!r})",
+                            evidence=f"|{fname}({[first_folded, second_folded]!r})",
                         )
                     )
 
@@ -315,6 +336,11 @@ def analyze_chat_template(template: str, template_key: str = "tokenizer.chat_tem
             branch_trigger = in_trigger or _condition_targets_user_content(node.test)
             _walk(node.test, depth + 1, in_trigger)
             saved = dict(bindings)
+            reassigned = {
+                sub_assign.target.name
+                for sub_assign in node.find_all((nodes.Assign, nodes.AssignBlock))
+                if isinstance(sub_assign.target, nodes.Name)
+            }
             for child in node.body:
                 _walk(child, depth + 1, branch_trigger)
             bindings.clear()
@@ -327,14 +353,24 @@ def analyze_chat_template(template: str, template_key: str = "tokenizer.chat_tem
                 _walk(child, depth + 1, in_trigger)
             bindings.clear()
             bindings.update(saved)
+            for name in reassigned:
+                bindings.pop(name, None)
             return
 
         if isinstance(node, (nodes.For, nodes.Macro)):
             saved = dict(bindings)
+            reassigned_loop = {
+                sub_assign.target.name
+                for sub_assign in node.find_all((nodes.Assign, nodes.AssignBlock))
+                if isinstance(sub_assign.target, nodes.Name)
+            }
             for child in node.iter_child_nodes():
                 _walk(child, depth + 1, in_trigger)
             bindings.clear()
             bindings.update(saved)
+            if isinstance(node, nodes.For):
+                for name in reassigned_loop:
+                    bindings.pop(name, None)
             return
 
         for child in node.iter_child_nodes():
