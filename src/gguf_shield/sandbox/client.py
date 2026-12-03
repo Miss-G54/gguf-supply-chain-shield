@@ -261,7 +261,8 @@ class LocalOpenAIClient:
             raise SandboxClientError("Chat completion response contained no choices")
 
         choice = choices[0] if isinstance(choices[0], dict) else {}
-        msg = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+        raw_msg = choice.get("message")
+        msg: dict[str, Any] = raw_msg if isinstance(raw_msg, dict) else {}
 
         raw_content = msg.get("content") or ""
         if not isinstance(raw_content, str):
