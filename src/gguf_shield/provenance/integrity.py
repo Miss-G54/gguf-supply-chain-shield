@@ -86,23 +86,27 @@ def verify_model_sha256(
     path: Path,
     expected_sha256: str | None = None,
     hash_manifest: str | Path | None = None,
+    hf_sha256: str | None = None,
 ) -> tuple[str, list[Finding]]:
-    """Verify streaming file SHA-256 against an inline pinned digest and/or checksum manifest."""
-    resolved_expected: str | None = None
+    """Verify streaming file SHA-256 against inline, manifest, and/or upstream HF digests."""
+    pins: list[tuple[str, str]] = []
     if expected_sha256 is not None:
-        resolved_expected = normalize_sha256_digest(expected_sha256)
-
+        pins.append(("inline", normalize_sha256_digest(expected_sha256)))
     if hash_manifest is not None:
-        manifest_digest = resolve_manifest_sha256(hash_manifest, path)
-        if resolved_expected is not None and not hmac.compare_digest(resolved_expected, manifest_digest):
-            raise ValueError(
-                f"Conflicting pinned SHA-256 digests: inline={resolved_expected[:16]}... "
-                f"vs manifest={manifest_digest[:16]}..."
-            )
-        resolved_expected = manifest_digest
+        pins.append(("manifest", resolve_manifest_sha256(hash_manifest, path)))
+    if hf_sha256 is not None:
+        pins.append(("hf-hub", normalize_sha256_digest(hf_sha256)))
 
-    if resolved_expected is None:
-        raise ValueError("Either expected_sha256 or hash_manifest must be provided.")
+    if not pins:
+        raise ValueError("At least one SHA-256 reference must be provided.")
+
+    ref_label, resolved_expected = pins[0]
+    for other_label, other_digest in pins[1:]:
+        if not hmac.compare_digest(resolved_expected, other_digest):
+            raise ValueError(
+                f"Conflicting pinned SHA-256 digests: {ref_label}={resolved_expected[:16]}... "
+                f"vs {other_label}={other_digest[:16]}..."
+            )
 
     actual_digest, _ = compute_file_sha256(path, fast_hash=False)
     if hmac.compare_digest(actual_digest, resolved_expected):

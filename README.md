@@ -69,6 +69,7 @@ gguf-shield scan ./model.gguf
 gguf-shield scan ./model.gguf --verify-repo Qwen/Qwen3-8B-GGUF
 gguf-shield scan ./model.gguf --expected-sha256 <64-hex>
 gguf-shield scan ./model.gguf --hash-manifest ./SHA256SUMS
+gguf-shield scan ./model.gguf --verify-repo bartowski/Llama-3.2-1B-Instruct-GGUF --fetch-hf-sha256
 gguf-shield scan ./model.gguf --format sarif -o results.sarif
 gguf-shield scan ./model.safetensors --strict --format json
 ```
@@ -98,6 +99,7 @@ gguf-shield fingerprint ./candidate-quant.gguf --endpoint http://127.0.0.1:8082/
 ```bash
 gguf-shield sbom ./model.gguf --format spdx3 -o model.spdx.json
 gguf-shield verify-repo unsl0th/Llama-3-8B-GGUF
+gguf-shield verify-repo bartowski/Llama-3.2-1B-Instruct-GGUF --fetch-hashes
 gguf-shield inspect ./model.gguf
 ```
 

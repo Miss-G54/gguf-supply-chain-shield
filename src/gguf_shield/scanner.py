@@ -8,6 +8,7 @@ from gguf_shield.analyzers.template_ast import analyze_chat_template
 from gguf_shield.formats.gguf_parser import GGUF_MAGIC, inspect_gguf
 from gguf_shield.formats.safetensors_parser import inspect_safetensors
 from gguf_shield.models import FormatReport, ScanReport
+from gguf_shield.provenance.hf_hub import fetch_hf_model_hashes, resolve_hf_file_sha256
 from gguf_shield.provenance.integrity import verify_model_sha256
 from gguf_shield.provenance.registry import verify_repository
 
@@ -103,19 +104,15 @@ def scan_model(
     strict: bool = False,
     expected_sha256: str | None = None,
     hash_manifest: str | Path | None = None,
+    fetch_hf_sha256: bool = False,
+    hf_revision: str = "main",
+    hf_filename: str | None = None,
+    hf_api_base: str = "https://huggingface.co",
 ) -> ScanReport:
     """Run full static supply-chain security scan (binary bounds + Jinja AST + provenance + SHA-256 pin)."""
     file_path = Path(path)
     fmt_report = inspect_model_file(file_path)
     findings = list(fmt_report.findings)
-
-    if expected_sha256 is not None or hash_manifest is not None:
-        _, hash_findings = verify_model_sha256(
-            file_path,
-            expected_sha256=expected_sha256,
-            hash_manifest=hash_manifest,
-        )
-        findings.extend(hash_findings)
 
     for tpl_key, tpl_body in sorted(fmt_report.chat_templates.items()):
         findings.extend(analyze_chat_template(tpl_body, template_key=tpl_key))
@@ -123,10 +120,35 @@ def scan_model(
     primary_meta, secondary_refs = _extract_provenance_refs(fmt_report.metadata)
     repo_ref = verify_repo or primary_meta
 
+    if fetch_hf_sha256 and not repo_ref:
+        raise ValueError("--fetch-hf-sha256 requires --verify-repo or repository metadata.")
+
     provenance = None
     if repo_ref:
         provenance = verify_repository(repo_ref, custom_registry_path=custom_registry)
         findings.extend(provenance.findings)
+
+    hf_sha256: str | None = None
+    if fetch_hf_sha256 and repo_ref and (provenance is None or not provenance.blocked):
+        hf_hashes = fetch_hf_model_hashes(
+            repo_ref,
+            revision=hf_revision,
+            api_base=hf_api_base,
+        )
+        hf_sha256 = resolve_hf_file_sha256(
+            hf_hashes,
+            file_path,
+            hf_filename=hf_filename,
+        ).sha256
+
+    if expected_sha256 is not None or hash_manifest is not None or hf_sha256 is not None:
+        _, hash_findings = verify_model_sha256(
+            file_path,
+            expected_sha256=expected_sha256,
+            hash_manifest=hash_manifest,
+            hf_sha256=hf_sha256,
+        )
+        findings.extend(hash_findings)
 
     seen_findings = {(f.rule_id, f.location, f.evidence) for f in findings}
     for sec_ref in secondary_refs:

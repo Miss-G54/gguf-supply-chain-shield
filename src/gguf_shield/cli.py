@@ -17,6 +17,7 @@ from gguf_shield.fingerprint.weight_profile import (
 from gguf_shield.formats.gguf_parser import GGUFFormatError
 from gguf_shield.formats.safetensors_parser import SafetensorsFormatError
 from gguf_shield.models import Severity
+from gguf_shield.provenance.hf_hub import fetch_hf_model_hashes
 from gguf_shield.provenance.registry import verify_repository
 from gguf_shield.reporters.formatters import (
     format_fingerprint_text,
@@ -72,6 +73,26 @@ def _build_parser() -> argparse.ArgumentParser:
         "--hash-manifest",
         default=None,
         help="Optional SHA256SUMS or JSON lockfile pinning the expected model digest",
+    )
+    p_scan.add_argument(
+        "--fetch-hf-sha256",
+        action="store_true",
+        help="Opt-in online Hugging Face LFS SHA-256 lookup (requires --verify-repo or repo metadata)",
+    )
+    p_scan.add_argument(
+        "--hf-revision",
+        default="main",
+        help="Hugging Face branch/tag/commit used with --fetch-hf-sha256 (default: main)",
+    )
+    p_scan.add_argument(
+        "--hf-filename",
+        default=None,
+        help="Explicit upstream file path in the HF repo (required if basename is ambiguous)",
+    )
+    p_scan.add_argument(
+        "--hf-api-base",
+        default="https://huggingface.co",
+        help="Hugging Face Hub base URL (default: https://huggingface.co)",
     )
     p_scan.add_argument("-o", "--output", default=None, help="Write report to file instead of stdout")
 
@@ -142,6 +163,17 @@ def _build_parser() -> argparse.ArgumentParser:
     p_repo.add_argument("repo", help="Hugging Face URL or 'publisher/repo' handle")
     p_repo.add_argument("--format", choices=("text", "json"), default="text")
     p_repo.add_argument("--registry", default=None, help="Optional custom JSON provenance registry overlay")
+    p_repo.add_argument(
+        "--fetch-hashes",
+        action="store_true",
+        help="Opt-in online Hugging Face LFS SHA-256 listing for files in this repo",
+    )
+    p_repo.add_argument("--hf-revision", default="main", help="HF branch/tag/commit (default: main)")
+    p_repo.add_argument(
+        "--hf-api-base",
+        default="https://huggingface.co",
+        help="Hugging Face Hub base URL (default: https://huggingface.co)",
+    )
 
     # inspect
     p_insp = sub.add_parser("inspect", help="Inspect binary header, tensor bounds, and EOF metadata")
@@ -241,6 +273,31 @@ def _cmd_fingerprint(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_verify_repo(args: argparse.Namespace) -> int:
+    res = verify_repository(args.repo, custom_registry_path=args.registry)
+    files: dict[str, dict[str, object]] | None = None
+    if args.fetch_hashes and not res.blocked:
+        hashes = fetch_hf_model_hashes(
+            args.repo,
+            revision=args.hf_revision,
+            api_base=args.hf_api_base,
+        )
+        files = {rel: entry.to_dict() for rel, entry in sorted(hashes.items())}
+
+    if args.format == "json":
+        payload = res.to_dict()
+        if files is not None:
+            payload["files"] = files
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print(format_provenance_text(res))
+        if files is not None:
+            print(f"LFS file digests ({len(files)}):")
+            for rel, meta in files.items():
+                print(f"  {meta['sha256']}  {rel}")
+    return 1 if res.blocked else 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -254,6 +311,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 strict=args.strict,
                 expected_sha256=args.expected_sha256,
                 hash_manifest=args.hash_manifest,
+                fetch_hf_sha256=args.fetch_hf_sha256,
+                hf_revision=args.hf_revision,
+                hf_filename=args.hf_filename,
+                hf_api_base=args.hf_api_base,
             )
             if args.format == "json":
                 out = json.dumps(report.to_dict(), indent=2, ensure_ascii=False)
@@ -281,12 +342,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.command == "verify-repo":
-            res = verify_repository(args.repo, custom_registry_path=args.registry)
-            if args.format == "json":
-                print(json.dumps(res.to_dict(), indent=2, ensure_ascii=False))
-            else:
-                print(format_provenance_text(res))
-            return 1 if res.blocked else 0
+            return _cmd_verify_repo(args)
 
         if args.command == "inspect":
             fmt = inspect_model_file(args.path)
