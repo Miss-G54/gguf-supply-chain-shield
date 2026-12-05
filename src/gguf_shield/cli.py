@@ -18,6 +18,7 @@ from gguf_shield.formats.gguf_parser import GGUFFormatError
 from gguf_shield.formats.safetensors_parser import SafetensorsFormatError
 from gguf_shield.models import Severity
 from gguf_shield.provenance.hf_hub import fetch_hf_model_hashes
+from gguf_shield.provenance.lockfile import format_lockfile, generate_lockfile
 from gguf_shield.provenance.registry import verify_repository
 from gguf_shield.reporters.formatters import (
     format_fingerprint_text,
@@ -179,6 +180,16 @@ def _build_parser() -> argparse.ArgumentParser:
     p_insp = sub.add_parser("inspect", help="Inspect binary header, tensor bounds, and EOF metadata")
     p_insp.add_argument("path", help="Path to .gguf or .safetensors model file")
     p_insp.add_argument("--format", choices=("text", "json"), default="text")
+
+    # lockfile
+    p_lock = sub.add_parser("lockfile", help="Generate SHA256SUMS or JSON lockfile for weights or HF repo")
+    p_lock.add_argument("path", nargs="?", default=None, help="Local model file or weights directory")
+    p_lock.add_argument("--from-hf", default=None, help="Opt-in online HF repo ('publisher/repo') to pin")
+    p_lock.add_argument("--hf-revision", default="main", help="HF branch/tag/commit (default: main)")
+    p_lock.add_argument("--hf-api-base", default="https://huggingface.co", help="HF Hub base URL")
+    p_lock.add_argument("--all-files", action="store_true", help="Include non-weight files when scanning dir/HF")
+    p_lock.add_argument("--format", choices=("sha256sums", "json"), default="sha256sums")
+    p_lock.add_argument("-o", "--output", default=None, help="Write lockfile to path instead of stdout")
 
     return parser
 
@@ -350,6 +361,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(json.dumps(fmt.to_summary_dict(), indent=2, ensure_ascii=False))
             else:
                 print(format_inspect_text(fmt))
+            return 0
+
+        if args.command == "lockfile":
+            entries = generate_lockfile(
+                args.path,
+                from_hf=args.from_hf,
+                hf_revision=args.hf_revision,
+                hf_api_base=args.hf_api_base,
+                all_files=args.all_files,
+            )
+            _write_output(format_lockfile(entries, fmt=args.format, source=args.from_hf or args.path), args.output)
             return 0
 
     except (

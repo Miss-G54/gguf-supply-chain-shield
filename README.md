@@ -100,6 +100,8 @@ gguf-shield fingerprint ./candidate-quant.gguf --endpoint http://127.0.0.1:8082/
 gguf-shield sbom ./model.gguf --format spdx3 -o model.spdx.json
 gguf-shield verify-repo unsl0th/Llama-3-8B-GGUF
 gguf-shield verify-repo bartowski/Llama-3.2-1B-Instruct-GGUF --fetch-hashes
+gguf-shield lockfile ./weights/ --format sha256sums -o SHA256SUMS
+gguf-shield lockfile --from-hf bartowski/Llama-3.2-1B-Instruct-GGUF --format json -o lock.json
 gguf-shield inspect ./model.gguf
 ```
 

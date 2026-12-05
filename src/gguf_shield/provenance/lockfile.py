@@ -1,0 +1,91 @@
+"""Deterministic SHA256SUMS and JSON lockfile generator for local weights or HF repos."""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+from gguf_shield.formats.binary_utils import compute_file_sha256
+from gguf_shield.provenance.hf_hub import fetch_hf_model_hashes
+
+MODEL_WEIGHT_SUFFIXES = frozenset({".gguf", ".safetensors"})
+
+
+@dataclass(frozen=True)
+class LockEntry:
+    """Single pinned weight file digest entry in a lockfile."""
+
+    path: str
+    sha256: str
+    size: int | None = None
+
+
+def _is_model_weight(path: Path) -> bool:
+    return path.suffix.lower() in MODEL_WEIGHT_SUFFIXES
+
+
+def generate_lockfile(
+    target: str | Path | None = None,
+    *,
+    from_hf: str | None = None,
+    hf_revision: str = "main",
+    hf_api_base: str = "https://huggingface.co",
+    all_files: bool = False,
+) -> list[LockEntry]:
+    """Build deterministic SHA-256 lockfile entries from local files or an opt-in HF repo."""
+    if bool(target) == bool(from_hf):
+        raise ValueError("Specify either a local path/directory or --from-hf <publisher/repo>.")
+
+    if from_hf:
+        hashes = fetch_hf_model_hashes(from_hf, revision=hf_revision, api_base=hf_api_base)
+        entries = [
+            LockEntry(path=rel, sha256=meta.sha256, size=meta.size)
+            for rel, meta in sorted(hashes.items())
+            if all_files or _is_model_weight(Path(rel))
+        ]
+        if not entries:
+            raise ValueError(f"No matching LFS weight files found in Hugging Face repo {from_hf!r}.")
+        return entries
+
+    assert target is not None
+    root = Path(target)
+    if not root.exists():
+        raise FileNotFoundError(f"Lockfile target not found: {root}")
+
+    if root.is_file():
+        digest, size = compute_file_sha256(root, fast_hash=False)
+        return [LockEntry(path=root.name, sha256=digest, size=size)]
+
+    files = sorted(
+        p for p in root.rglob("*") if p.is_file() and (all_files or _is_model_weight(p))
+    )
+    if not files:
+        raise ValueError(f"No model weight files (.gguf/.safetensors) found under {root}.")
+
+    entries = []
+    for file_path in files:
+        digest, size = compute_file_sha256(file_path, fast_hash=False)
+        entries.append(
+            LockEntry(path=file_path.relative_to(root).as_posix(), sha256=digest, size=size)
+        )
+    return entries
+
+
+def format_lockfile(
+    entries: list[LockEntry],
+    *,
+    fmt: str = "sha256sums",
+    source: str | None = None,
+) -> str:
+    """Format LockEntry items as GNU SHA256SUMS text or canonical JSON lockfile."""
+    if fmt == "sha256sums":
+        return "\n".join(f"{e.sha256}  {e.path}" for e in entries)
+    if fmt == "json":
+        payload = {
+            "schema": "gguf-shield-lock-v1",
+            "source": source or "",
+            "files": {e.path: e.sha256 for e in entries},
+            "sizes": {e.path: e.size for e in entries if e.size is not None},
+        }
+        return json.dumps(payload, indent=2, ensure_ascii=False)
+    raise ValueError(f"Unsupported lockfile format {fmt!r}; expected 'sha256sums' or 'json'.")
