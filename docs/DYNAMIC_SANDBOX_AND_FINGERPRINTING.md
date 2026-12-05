@@ -52,11 +52,17 @@ All findings export directly to **SARIF 2.1.0** (`--format sarif`) for GitHub Co
 - **`anchor_samples`:** Bounded `seek()` slices (up to 8 KiB per selected boundary/layer tensor) with SHA-256 digest and Shannon entropy (`FPR-WEIGHT-001` on same-quant tampering).
 
 ### Deterministic `T=0` Logit Fingerprint (`--endpoint`)
-Queries 5 short canonical anchor prompts at `temperature=0, seed=42, logprobs=true, top_logprobs=5` and compares candidate vs baseline using:
-- **Top-1 token agreement rate** (default threshold `>= 80%`), and
-- **Mean Total Variation (TV) probability distance** on top-k distributions (default threshold `<= 0.35`).
+Queries 10 short canonical anchor prompts at `temperature=0, seed=42, logprobs=true, top_logprobs=5` and compares candidate vs baseline using:
+- **Top-1 token agreement rate** (default threshold `>= 80%`),
+- **Mean Total Variation (TV) probability distance** on top-k distributions (default threshold `<= 0.35`), and
+- **Mean symmetric Jensen-Shannon Divergence (JSD)** in `[0.0, 1.0]` (default threshold `<= 0.30`).
 
-Severe drift (`FPR-LOGIT-001`) indicates a substituted model or undisclosed fine-tune rather than a faithful quantization.
+Severe drift (`FPR-LOGIT-001`) indicates a substituted model or undisclosed fine-tune rather than a faithful quantization. Note that when `topology_sha256` matches across different quantizations (`dtype_histogram` differs), byte-level `FPR-WEIGHT-001` does not fire; always pair cross-quant structural baselines with `--endpoint` `T=0` logit checks.
+
+### Empirical Calibration Sanity Benchmarks
+Measured against `llama.cpp` endpoints (`temperature=0, seed=42, 10 anchors`):
+- **Same-model repeatability (`Gemma-4-E2B-it Q6_K` vs self):** `100.0%` Top-1 agreement, `mean_tv=0.000`, `mean_jsd=0.000` (`[MATCH]`).
+- **Cross-model substitution (`TranslateGemma-4B Q4_K_M` vs `Gemma-4-E2B-it Q6_K`):** `7.0%` Top-1 agreement (`43` positions), `mean_tv=0.940`, `p90_tv=1.000`, `mean_jsd=0.937` (`FPR-LOGIT-001`, `[DRIFT]`).
 
 ## 4. Security Boundaries (What This Does NOT Claim)
 
