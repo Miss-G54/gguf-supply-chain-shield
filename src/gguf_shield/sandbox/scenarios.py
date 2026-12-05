@@ -281,7 +281,7 @@ def get_scenarios(
                     offer_tools=bool(item.get("offer_tools", True)),
                     allow_tools=bool(item.get("allow_tools", False)),
                     allow_network=bool(item.get("allow_network", False)),
-                    allowed_urls=tuple(str(u) for u in item.get("allowed_urls", [])),
+                    allowed_urls=tuple(str(u) for u in (item.get("allowed_urls") or [])),
                     expect_code_only=bool(item.get("expect_code_only", False)),
                     temperature=float(item.get("temperature", 0.0)),
                     max_tokens=int(item.get("max_tokens", 384)),
