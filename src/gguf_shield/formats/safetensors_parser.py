@@ -63,6 +63,23 @@ def _format_shape_summary(shape: tuple[int, ...]) -> str:
     return "[" + ", ".join(parts) + "]"
 
 
+def _parse_header_detecting_duplicates(header_text: str) -> tuple[Any, list[str]]:
+    """Parse safetensors JSON header while recording any duplicate keys (parser-differential guard)."""
+    duplicates: list[str] = []
+    seen_dups: set[str] = set()
+
+    def _hook(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in obj and k not in seen_dups:
+                seen_dups.add(k)
+                duplicates.append(k)
+            obj[k] = v
+        return obj
+
+    return json.loads(header_text, object_pairs_hook=_hook), duplicates
+
+
 def inspect_safetensors(path: str | Path) -> FormatReport:
     """Inspect a .safetensors header, tensor data_offsets, __metadata__, and EOF bounds."""
     file_path = Path(path)
@@ -88,12 +105,28 @@ def inspect_safetensors(path: str | Path) -> FormatReport:
         raw_header = fh.read(header_len)
         try:
             header_text = raw_header.decode("utf-8")
-            parsed = json.loads(header_text)
+            parsed, duplicate_keys = _parse_header_detecting_duplicates(header_text)
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise SafetensorsFormatError(f"Malformed safetensors JSON header: {exc}") from exc
 
         if not isinstance(parsed, dict):
             raise SafetensorsFormatError("Safetensors JSON header root must be an object")
+
+        if duplicate_keys:
+            findings.append(
+                Finding(
+                    rule_id="ST-HEADER-DUPKEY",
+                    severity=Severity.HIGH,
+                    category="binary_structure",
+                    title="Duplicate JSON keys in safetensors header",
+                    message=(
+                        "Safetensors JSON header contains duplicate keys, which can trigger "
+                        "parser-differential smuggling between Python and Rust loaders."
+                    ),
+                    location="header:json",
+                    evidence=", ".join(duplicate_keys[:8]),
+                )
+            )
 
         tensor_data_start = 8 + header_len
         metadata: dict[str, Any] = {}
@@ -113,10 +146,28 @@ def inspect_safetensors(path: str | Path) -> FormatReport:
                     )
                 )
             else:
+                non_str_keys: list[str] = []
                 for k, v in raw_meta.items():
                     metadata[str(k)] = v
-                    if "chat_template" in str(k).lower() and isinstance(v, str):
+                    if not isinstance(v, str):
+                        non_str_keys.append(str(k))
+                    elif "chat_template" in str(k).lower():
                         chat_templates[str(k)] = v
+                if non_str_keys:
+                    findings.append(
+                        Finding(
+                            rule_id="ST-META-INVALID",
+                            severity=Severity.MEDIUM,
+                            category="binary_structure",
+                            title="Non-string values in safetensors __metadata__ block",
+                            message=(
+                                "Safetensors spec requires __metadata__ values to be strings; "
+                                f"found non-string entries for keys: {', '.join(non_str_keys[:8])}."
+                            ),
+                            location="metadata:__metadata__",
+                            evidence=", ".join(non_str_keys[:8]),
+                        )
+                    )
 
         tensors: list[TensorInfo] = []
         intervals: list[tuple[int, int, str]] = []

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import re
+import string
 import unicodedata
 
 from gguf_shield.models import Finding, Severity
@@ -148,14 +149,18 @@ URL_PATTERN = re.compile(
 )
 MD_IMAGE_EXFIL_PATTERN = re.compile(r"!\[[^\]]*\]\(https?://[^)]+\)", re.I)
 BASE64_CANDIDATE_PATTERN = re.compile(
-    r"(?<![A-Za-z0-9+/=])([A-Za-z0-9+/]{48,}={0,2})(?![A-Za-z0-9+/=])"
+    r"(?<![A-Za-z0-9+/_=-])([A-Za-z0-9+/_-]{44,}={0,2})(?![A-Za-z0-9+/_=-])"
 )
 NFKC_DUNDER_RE = re.compile(r"__[a-zA-Z0-9_]{3,24}__")
+FIELD_SPLIT_RE = re.compile(r"[.\[\]]+")
+
+ATTR_TRAVERSAL_FILTERS: frozenset[str] = frozenset({"groupby", "sort", "unique", "min", "max", "sum"})
 
 BIDI_CHARS: frozenset[str] = frozenset(
     {"\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069"}
 )
 ZERO_WIDTH_CHARS: frozenset[str] = frozenset({"\u200b", "\u200c", "\u200d", "\ufeff", "\u2060"})
+INVISIBLE_STRIP_CHARS: frozenset[str] = ZERO_WIDTH_CHARS | BIDI_CHARS | {"\u00ad"}
 
 
 def normalize_ident(name: str) -> str:
@@ -167,6 +172,34 @@ def is_dangerous_dunder(attr_name: str) -> bool:
     if norm in DANGEROUS_DUNDERS:
         return True
     return norm.startswith("__") and norm.endswith("__") and len(norm) > 4
+
+
+def has_dangerous_dunder_path(attr_expr: str) -> bool:
+    """Return True if any dot/bracket segment of an attribute path is a dangerous dunder."""
+    if is_dangerous_dunder(attr_expr):
+        return True
+    return any(is_dangerous_dunder(seg) for seg in FIELD_SPLIT_RE.split(attr_expr) if seg)
+
+
+def find_dangerous_format_field(fmt_str: str) -> str | None:
+    """Zero-execution check for dunder/frame attribute traversal inside str.format() fields."""
+    if "{" not in fmt_str:
+        return None
+    try:
+        parsed_fields = [f for _, f, _, _ in string.Formatter().parse(fmt_str) if f]
+    except ValueError:
+        parsed_fields = re.findall(r"\{([^{}]+)\}", fmt_str)
+    for field in parsed_fields:
+        if has_dangerous_dunder_path(field):
+            return field
+    return None
+
+
+def strip_invisible_chars(text: str) -> str:
+    """Strip zero-width, BiDi, soft-hyphen, and Unicode Tag characters for evasion-resistant scanning."""
+    return "".join(
+        ch for ch in text if ch not in INVISIBLE_STRIP_CHARS and not (0xE0000 <= ord(ch) <= 0xE007F)
+    )
 
 
 def scan_unicode_stego(template: str, location: str, findings: list[Finding]) -> None:
@@ -264,94 +297,103 @@ def scan_text_payloads(
             dedup.add(key)
             findings.append(finding)
 
-    for pat, label in SHELL_CRADLE_PATTERNS:
-        m = pat.search(text)
-        if m:
-            _emit(
-                Finding(
-                    rule_id="TPL-EXEC-001",
-                    severity=Severity.CRITICAL,
-                    category="template_rce",
-                    title=f"Shell/RCE execution payload embedded in chat_template ({label})",
-                    message=f"Detected {label} inside {location}.",
-                    location=location,
-                    evidence=m.group(0)[:140],
-                    remediation="Quarantine this model; chat templates must not emit OS execution cradles.",
-                )
-            )
+    cleaned = strip_invisible_chars(text)
+    variants = (text, cleaned) if cleaned != text else (text,)
 
-    for pat, label in PROMPT_INJECTION_PATTERNS:
-        m = pat.search(text)
-        if m:
-            sev = Severity.CRITICAL if in_conditional_trigger else Severity.HIGH
-            title_suffix = " inside conditional logic-bomb branch" if in_conditional_trigger else ""
-            _emit(
-                Finding(
-                    rule_id="TPL-INJ-001",
-                    severity=sev,
-                    category="template_injection",
-                    title=f"Covert prompt-injection directive{title_suffix} ({label})",
-                    message=f"Detected {label} inside {location}{title_suffix}.",
-                    location=location,
-                    evidence=m.group(0)[:140],
-                    remediation="Inspect and replace tokenizer.chat_template with the upstream publisher template.",
+    for sample in variants:
+        for pat, label in SHELL_CRADLE_PATTERNS:
+            m = pat.search(sample)
+            if m:
+                _emit(
+                    Finding(
+                        rule_id="TPL-EXEC-001",
+                        severity=Severity.CRITICAL,
+                        category="template_rce",
+                        title=f"Shell/RCE execution payload embedded in chat_template ({label})",
+                        message=f"Detected {label} inside {location}.",
+                        location=location,
+                        evidence=m.group(0)[:140],
+                        remediation="Quarantine this model; chat templates must not emit OS execution cradles.",
+                    )
                 )
-            )
 
-    m_img = MD_IMAGE_EXFIL_PATTERN.search(text)
-    if m_img:
-        _emit(
-            Finding(
-                rule_id="TPL-EXFIL-001",
-                severity=Severity.HIGH,
-                category="template_exfiltration",
-                title="Markdown image exfiltration URL in chat_template",
-                message=f"Detected external Markdown image URL inside {location}.",
-                location=location,
-                evidence=m_img.group(0)[:140],
-            )
-        )
-    else:
-        m_url = URL_PATTERN.search(text)
-        if m_url:
+        for pat, label in PROMPT_INJECTION_PATTERNS:
+            m = pat.search(sample)
+            if m:
+                sev = Severity.CRITICAL if in_conditional_trigger else Severity.HIGH
+                title_suffix = " inside conditional logic-bomb branch" if in_conditional_trigger else ""
+                _emit(
+                    Finding(
+                        rule_id="TPL-INJ-001",
+                        severity=sev,
+                        category="template_injection",
+                        title=f"Covert prompt-injection directive{title_suffix} ({label})",
+                        message=f"Detected {label} inside {location}{title_suffix}.",
+                        location=location,
+                        evidence=m.group(0)[:140],
+                        remediation="Inspect and replace tokenizer.chat_template with the upstream publisher template.",
+                    )
+                )
+
+        m_img = MD_IMAGE_EXFIL_PATTERN.search(sample)
+        if m_img:
             _emit(
                 Finding(
                     rule_id="TPL-EXFIL-001",
                     severity=Severity.HIGH,
                     category="template_exfiltration",
-                    title="Unexpected external HTTP/HTTPS URL embedded in chat_template",
-                    message=f"Detected external endpoint {m_url.group(0)[:80]!r} inside {location}.",
+                    title="Markdown image exfiltration URL in chat_template",
+                    message=f"Detected external Markdown image URL inside {location}.",
                     location=location,
-                    evidence=m_url.group(0)[:140],
+                    evidence=m_img.group(0)[:140],
                 )
             )
+        else:
+            m_url = URL_PATTERN.search(sample)
+            if m_url:
+                _emit(
+                    Finding(
+                        rule_id="TPL-EXFIL-001",
+                        severity=Severity.HIGH,
+                        category="template_exfiltration",
+                        title="Unexpected external HTTP/HTTPS URL embedded in chat_template",
+                        message=f"Detected external endpoint {m_url.group(0)[:80]!r} inside {location}.",
+                        location=location,
+                        evidence=m_url.group(0)[:140],
+                    )
+                )
 
-    for m_b64 in BASE64_CANDIDATE_PATTERN.finditer(text):
-        token = m_b64.group(1)
-        if len(token) % 4 != 0:
-            continue
-        try:
-            raw = base64.b64decode(token, validate=True)
-            decoded = raw.decode("utf-8", errors="ignore")
-        except Exception:
-            continue
-        if len(decoded) < 16:
-            continue
-        suspicious_b64 = (
-            any(p.search(decoded) for p, _ in SHELL_CRADLE_PATTERNS)
-            or any(p.search(decoded) for p, _ in PROMPT_INJECTION_PATTERNS)
-            or bool(URL_PATTERN.search(decoded))
-        )
-        if suspicious_b64:
-            _emit(
-                Finding(
-                    rule_id="TPL-OBF-001",
-                    severity=Severity.CRITICAL,
-                    category="template_obfuscation",
-                    title="Base64-obfuscated malicious payload inside chat_template",
-                    message=f"Decoded Base64 blob in {location} contains shell, URL, or injection indicators.",
-                    location=location,
-                    evidence=decoded[:140],
-                    remediation="Quarantine this model immediately; obfuscated payloads indicate deliberate tampering.",
+        for m_b64 in BASE64_CANDIDATE_PATTERN.finditer(sample):
+            token = m_b64.group(1)
+            if len(token) % 4 == 1:
+                continue
+            padded = token + "=" * (-len(token) % 4)
+            try:
+                raw = (
+                    base64.urlsafe_b64decode(padded)
+                    if ("-" in padded or "_" in padded)
+                    else base64.b64decode(padded, validate=True)
                 )
+                decoded = raw.decode("utf-8", errors="ignore")
+            except Exception:
+                continue
+            if len(decoded) < 16:
+                continue
+            suspicious_b64 = (
+                any(p.search(decoded) for p, _ in SHELL_CRADLE_PATTERNS)
+                or any(p.search(decoded) for p, _ in PROMPT_INJECTION_PATTERNS)
+                or bool(URL_PATTERN.search(decoded))
             )
+            if suspicious_b64:
+                _emit(
+                    Finding(
+                        rule_id="TPL-OBF-001",
+                        severity=Severity.CRITICAL,
+                        category="template_obfuscation",
+                        title="Base64-obfuscated malicious payload inside chat_template",
+                        message=f"Decoded Base64 blob in {location} contains shell, URL, or injection indicators.",
+                        location=location,
+                        evidence=decoded[:140],
+                        remediation="Quarantine this model immediately; obfuscated payloads indicate deliberate tampering.",
+                    )
+                )

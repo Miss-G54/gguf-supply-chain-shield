@@ -7,8 +7,11 @@ from jinja2 import Environment, TemplateSyntaxError, nodes
 
 from gguf_shield.analyzers.ast_fold import fold_expr
 from gguf_shield.analyzers.template_rules import (
+    ATTR_TRAVERSAL_FILTERS,
     DANGEROUS_GLOBALS,
     SAFE_ATTR_FILTER_NAMES,
+    find_dangerous_format_field,
+    has_dangerous_dunder_path,
     is_dangerous_dunder,
     normalize_ident,
     scan_text_payloads,
@@ -91,10 +94,10 @@ def analyze_chat_template(template: str, template_key: str = "tokenizer.chat_tem
             )
 
     def _check_attr_arg(arg_val: Any, label: str, lineno: int, loc: str) -> None:
-        """Validate attribute target used by |attr or |map('attr', ...) against dunder/dynamic reflection."""
+        """Validate attribute target used by |attr or attribute-traversing filters."""
         if isinstance(arg_val, str):
             norm_arg = normalize_ident(arg_val)
-            if is_dangerous_dunder(arg_val) or norm_arg in DANGEROUS_GLOBALS:
+            if has_dangerous_dunder_path(arg_val) or norm_arg in DANGEROUS_GLOBALS:
                 _emit(
                     Finding(
                         rule_id="TPL-SSTI-003",
@@ -278,13 +281,13 @@ def analyze_chat_template(template: str, template_key: str = "tokenizer.chat_tem
                     if not isinstance(kw_folded, str):
                         _check_attr_arg(None, f"|{fname}(attribute=...)", lineno, loc)
                     elif (
-                        is_dangerous_dunder(kw_folded)
+                        has_dangerous_dunder_path(kw_folded)
                         or normalize_ident(kw_folded) in DANGEROUS_GLOBALS
                         or normalize_ident(kw_folded).lower() == "attr"
                     ):
                         _check_attr_arg(kw_folded, f"|{fname}(attribute=...)", lineno, loc)
                 elif any(
-                    isinstance(a, str) and (is_dangerous_dunder(a) or a.lower() == "attr")
+                    isinstance(a, str) and (has_dangerous_dunder_path(a) or a.lower() == "attr")
                     for a in (first_folded, second_folded)
                 ):
                     _emit(
@@ -298,6 +301,20 @@ def analyze_chat_template(template: str, template_key: str = "tokenizer.chat_tem
                             evidence=f"|{fname}({[first_folded, second_folded]!r})",
                         )
                     )
+            elif fname in ATTR_TRAVERSAL_FILTERS:
+                attr_kw = next((kw for kw in node.kwargs if kw.key == "attribute"), None)
+                attr_node = attr_kw.value if attr_kw is not None else (
+                    node.args[0] if fname == "groupby" and node.args else None
+                )
+                if attr_node is not None:
+                    folded_attr = fold_expr(attr_node, bindings)
+                    if not isinstance(folded_attr, str):
+                        _check_attr_arg(None, f"|{fname}(attribute=...)", lineno, loc)
+                    elif (
+                        has_dangerous_dunder_path(folded_attr)
+                        or normalize_ident(folded_attr) in DANGEROUS_GLOBALS
+                    ):
+                        _check_attr_arg(folded_attr, f"|{fname}(attribute=...)", lineno, loc)
 
         if isinstance(node, nodes.Call):
             for kw in node.kwargs:
@@ -327,6 +344,29 @@ def analyze_chat_template(template: str, template_key: str = "tokenizer.chat_tem
                             evidence=f".{mname}()",
                         )
                     )
+                elif mname in ("format", "format_map"):
+                    folded_fmt = fold_expr(node.node.node, bindings)
+                    bad_field = (
+                        find_dangerous_format_field(folded_fmt)
+                        if isinstance(folded_fmt, str)
+                        else None
+                    )
+                    if bad_field is not None:
+                        _emit(
+                            Finding(
+                                rule_id="TPL-SSTI-004",
+                                severity=Severity.CRITICAL,
+                                category="template_ssti",
+                                title=f"Format-string SSTI attribute traversal via .{mname}()",
+                                message=(
+                                    f"Call .{mname}() accesses dangerous attribute field "
+                                    f"{bad_field!r} at line {lineno}."
+                                ),
+                                location=loc,
+                                evidence=f".{mname}({{{bad_field}}})",
+                                remediation="Remove dunder/frame attribute traversal from format strings.",
+                            )
+                        )
             for arg in node.args:
                 folded_arg = fold_expr(arg, bindings)
                 if isinstance(folded_arg, str):
