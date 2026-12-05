@@ -67,6 +67,8 @@ ruff check src tests
 ```bash
 gguf-shield scan ./model.gguf
 gguf-shield scan ./model.gguf --verify-repo Qwen/Qwen3-8B-GGUF
+gguf-shield scan ./model.gguf --expected-sha256 <64-hex>
+gguf-shield scan ./model.gguf --hash-manifest ./SHA256SUMS
 gguf-shield scan ./model.gguf --format sarif -o results.sarif
 gguf-shield scan ./model.safetensors --strict --format json
 ```

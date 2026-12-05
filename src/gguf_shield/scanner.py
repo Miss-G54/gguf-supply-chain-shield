@@ -8,6 +8,7 @@ from gguf_shield.analyzers.template_ast import analyze_chat_template
 from gguf_shield.formats.gguf_parser import GGUF_MAGIC, inspect_gguf
 from gguf_shield.formats.safetensors_parser import inspect_safetensors
 from gguf_shield.models import FormatReport, ScanReport
+from gguf_shield.provenance.integrity import verify_model_sha256
 from gguf_shield.provenance.registry import verify_repository
 
 
@@ -100,11 +101,21 @@ def scan_model(
     verify_repo: str | None = None,
     custom_registry: str | Path | None = None,
     strict: bool = False,
+    expected_sha256: str | None = None,
+    hash_manifest: str | Path | None = None,
 ) -> ScanReport:
-    """Run full static supply-chain security scan (binary bounds + Jinja AST + provenance)."""
+    """Run full static supply-chain security scan (binary bounds + Jinja AST + provenance + SHA-256 pin)."""
     file_path = Path(path)
     fmt_report = inspect_model_file(file_path)
     findings = list(fmt_report.findings)
+
+    if expected_sha256 is not None or hash_manifest is not None:
+        _, hash_findings = verify_model_sha256(
+            file_path,
+            expected_sha256=expected_sha256,
+            hash_manifest=hash_manifest,
+        )
+        findings.extend(hash_findings)
 
     for tpl_key, tpl_body in sorted(fmt_report.chat_templates.items()):
         findings.extend(analyze_chat_template(tpl_body, template_key=tpl_key))

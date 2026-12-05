@@ -63,6 +63,16 @@ def _build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("--strict", action="store_true", help="Fail (exit 1) on MEDIUM+ findings")
     p_scan.add_argument("--verify-repo", default=None, help="Optional HF URL or 'publisher/repo'")
     p_scan.add_argument("--registry", default=None, help="Optional custom JSON provenance registry overlay")
+    p_scan.add_argument(
+        "--expected-sha256",
+        default=None,
+        help="Optional pinned 64-hex SHA-256 digest to verify artifact integrity offline",
+    )
+    p_scan.add_argument(
+        "--hash-manifest",
+        default=None,
+        help="Optional SHA256SUMS or JSON lockfile pinning the expected model digest",
+    )
     p_scan.add_argument("-o", "--output", default=None, help="Write report to file instead of stdout")
 
     # probe (Dynamic Zero-Egress Behavioral Canary Sandbox)
@@ -242,6 +252,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 verify_repo=args.verify_repo,
                 custom_registry=args.registry,
                 strict=args.strict,
+                expected_sha256=args.expected_sha256,
+                hash_manifest=args.hash_manifest,
             )
             if args.format == "json":
                 out = json.dumps(report.to_dict(), indent=2, ensure_ascii=False)
