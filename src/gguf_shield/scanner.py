@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from gguf_shield.analyzers.template_ast import analyze_chat_template
 from gguf_shield.formats.gguf_parser import GGUF_MAGIC, inspect_gguf
@@ -42,6 +43,58 @@ def inspect_model_file(path: str | Path) -> FormatReport:
     return inspect_safetensors(file_path)
 
 
+_PRIMARY_REPO_KEYS = ("general.repo_url", "general.url", "general.source.url")
+_LINEAGE_REF_KEYS = (
+    "general.repo_url",
+    "general.url",
+    "general.source.url",
+    "general.organization",
+    "general.author",
+)
+
+
+def _is_usable_repo_ref(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    val = value.strip()
+    if not val or any(ch.isspace() for ch in val):
+        return False
+    low = val.lower()
+    return "huggingface.co/" in low or "hf.co/" in low or "/" in val
+
+
+def _extract_provenance_refs(metadata: dict[str, Any]) -> tuple[str | None, list[str]]:
+    primary: str | None = None
+    for key in _PRIMARY_REPO_KEYS:
+        val = metadata.get(key)
+        if _is_usable_repo_ref(val):
+            primary = str(val).strip()
+            break
+
+    secondary: list[str] = []
+    seen: set[str] = set([primary] if primary else [])
+    for key in _LINEAGE_REF_KEYS:
+        val = metadata.get(key)
+        if isinstance(val, str):
+            s = val.strip()
+            if s and not any(ch.isspace() for ch in s) and s not in seen:
+                seen.add(s)
+                secondary.append(s)
+
+    for key, val in sorted(metadata.items()):
+        if (
+            key.startswith("general.base_model.")
+            and (key.endswith(".repo_url") or key.endswith(".organization"))
+            and isinstance(val, str)
+        ):
+            s = val.strip()
+            if s and not any(ch.isspace() for ch in s) and s not in seen:
+                seen.add(s)
+                secondary.append(s)
+
+    return primary, secondary
+
+
 def scan_model(
     path: str | Path,
     verify_repo: str | None = None,
@@ -56,18 +109,23 @@ def scan_model(
     for tpl_key, tpl_body in sorted(fmt_report.chat_templates.items()):
         findings.extend(analyze_chat_template(tpl_body, template_key=tpl_key))
 
-    repo_ref = verify_repo
-    if not repo_ref:
-        meta_repo = fmt_report.metadata.get("general.repo_url") or fmt_report.metadata.get(
-            "general.url"
-        )
-        if isinstance(meta_repo, str) and "huggingface.co/" in meta_repo.lower():
-            repo_ref = meta_repo
+    primary_meta, secondary_refs = _extract_provenance_refs(fmt_report.metadata)
+    repo_ref = verify_repo or primary_meta
 
     provenance = None
     if repo_ref:
         provenance = verify_repository(repo_ref, custom_registry_path=custom_registry)
         findings.extend(provenance.findings)
+
+    seen_findings = {(f.rule_id, f.location, f.evidence) for f in findings}
+    for sec_ref in secondary_refs:
+        if sec_ref == repo_ref:
+            continue
+        sec_res = verify_repository(sec_ref, custom_registry_path=custom_registry)
+        for f in sec_res.findings:
+            if f.rule_id.startswith("PROV-IOC-") and (f.rule_id, f.location, f.evidence) not in seen_findings:
+                seen_findings.add((f.rule_id, f.location, f.evidence))
+                findings.append(f)
 
     # Sort deterministically: highest severity first, then rule_id, then location
     findings.sort(key=lambda f: (-f.severity.rank, f.rule_id, f.location))

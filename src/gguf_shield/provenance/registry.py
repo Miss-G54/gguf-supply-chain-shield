@@ -7,6 +7,7 @@ import re
 import unicodedata
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from gguf_shield.models import Finding, ProvenanceResult, Severity
 
@@ -39,7 +40,11 @@ CONFUSABLE_MAP: dict[str, str] = {
     "\u03ba": "k",  # Greek kappa
 }
 
-HF_URL_RE = re.compile(r"(?:https?://)?(?:www\.)?huggingface\.co/([^/\s]+)/([^/?#\s]+)", re.I)
+HF_URL_RE = re.compile(
+    r"(?:https?://)?(?:www\.)?(?:huggingface\.co|hf\.co)/([^\s?#]+)",
+    re.I,
+)
+_HF_PREFIX_SEGMENTS = frozenset({"spaces", "datasets", "models"})
 
 
 def load_registry(custom_path: str | Path | None = None) -> dict[str, Any]:
@@ -62,19 +67,36 @@ def load_registry(custom_path: str | Path | None = None) -> dict[str, Any]:
     return base
 
 
-def normalize_repo_ref(ref: str) -> tuple[str, str]:
-    """Normalize a Hugging Face URL or 'publisher/repo' string into (repo_id, publisher)."""
-    raw = (ref or "").strip()
-    m = HF_URL_RE.search(raw)
-    if m:
-        pub, repo = m.group(1), m.group(2)
-        return f"{pub}/{repo}", pub
-    parts = [p for p in raw.strip("/").split("/") if p]
+def _split_segments(path: str) -> tuple[str, str]:
+    parts = [p for p in path.strip("/").split("/") if p]
     if len(parts) >= 2:
         return f"{parts[0]}/{parts[1]}", parts[0]
     if len(parts) == 1:
         return parts[0], parts[0]
     return "", ""
+
+
+def normalize_repo_ref(ref: str) -> tuple[str, str]:
+    """Normalize a Hugging Face URL, mirror URL, or 'publisher/repo' string into (repo_id, publisher)."""
+    raw = (ref or "").strip()
+    if not raw:
+        return "", ""
+
+    m = HF_URL_RE.search(raw)
+    if m:
+        segs = [p for p in m.group(1).strip("/").split("/") if p]
+        if segs and segs[0].lower() in _HF_PREFIX_SEGMENTS and len(segs) >= 2:
+            segs = segs[1:]
+        return _split_segments("/".join(segs))
+
+    parsed = urlparse(raw)
+    if parsed.scheme in ("http", "https") and parsed.netloc:
+        repo_id, publisher = _split_segments(parsed.path)
+        if repo_id:
+            return repo_id, publisher
+        return parsed.netloc, parsed.netloc
+
+    return _split_segments(raw)
 
 
 def confusable_skeleton(handle: str) -> str:

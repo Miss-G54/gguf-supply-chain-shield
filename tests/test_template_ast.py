@@ -212,3 +212,34 @@ def test_catches_reflection_via_kwargs_dynamic_map_and_conditional_reassignment(
 
     benign_select = "{{ messages | selectattr('role', 'equalto', 'user') | map(attribute='content') | list }}"
     assert analyze_chat_template(benign_select) == []
+
+
+def test_ast_fold_filters_slicing_and_bounds() -> None:
+    from jinja2 import Environment
+
+    from gguf_shield.analyzers.ast_fold import fold_expr
+
+    env = Environment()
+    cases = [
+        ("{{ ('abcdef')[1:5:2] }}", "bd"),
+        ("{{ [3, 2, 1] | reverse | join('-') }}", "1-2-3"),
+        ("{{ ('_cla' + 'ss__') | upper | lower }}", "_class__"),
+        ("{{ ('  attr  ' | trim) | replace('t', 'T') }}", "aTTr"),
+        ("{{ (42 | string) }}", "42"),
+        ("{{ '%s%s' % ['__', 'globals__'] }}", "__globals__"),
+        ("{{ -5 + 8 }}", 3),
+        ("{{ ('" + ("a" * 5000) + "') }}", "a" * 4096),
+        ("{{ '%d' % 'not_an_int' }}", None),
+        ("{{ ('abc')[1:2:0] }}", None),
+    ]
+    for src, expected in cases:
+        tree = env.parse(src)
+        expr_node = tree.body[0].nodes[0]
+        assert fold_expr(expr_node) == expected
+
+    # Deep recursion hits MAX_FOLD_DEPTH cleanly -> None
+    deep = "((((((((((((((('x')))))))))))))))"
+    tree_deep = env.parse("{{ " + "+".join(["'a'"] * 16) + " }}")
+    assert fold_expr(tree_deep.body[0].nodes[0]) is None
+    assert fold_expr(None) is None
+    _ = deep

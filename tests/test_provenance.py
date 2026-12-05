@@ -4,7 +4,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from gguf_shield.formats.gguf_parser import GGUF_TYPE_STRING
 from gguf_shield.provenance.registry import damerau_levenshtein, verify_repository
+from gguf_shield.scanner import scan_model
+from tests.fixtures_builder import build_synthetic_gguf
 
 
 def test_trusted_publishers_and_urls_pass() -> None:
@@ -71,3 +74,55 @@ def test_custom_registry_overlay(tmp_path: Path) -> None:
     res = verify_repository("my-internal-lab/model-GGUF", custom_registry_path=overlay)
     assert res.verdict == "TRUSTED"
     assert res.trusted is True
+
+
+def test_single_segment_and_hf_short_urls_normalized() -> None:
+    unsloth_root = verify_repository("https://huggingface.co/unsloth")
+    assert unsloth_root.normalized_repo == "unsloth"
+    assert unsloth_root.publisher == "unsloth"
+    assert unsloth_root.verdict == "TRUSTED"
+
+    hf_short = verify_repository("https://hf.co/Qwen/Qwen3-8B-GGUF/")
+    assert hf_short.normalized_repo == "Qwen/Qwen3-8B-GGUF"
+    assert hf_short.publisher == "Qwen"
+    assert hf_short.verdict == "TRUSTED"
+
+    ds_url = verify_repository("https://huggingface.co/datasets/unsloth/fineweb-sample")
+    assert ds_url.normalized_repo == "unsloth/fineweb-sample"
+    assert ds_url.publisher == "unsloth"
+    assert ds_url.verdict == "TRUSTED"
+
+    mirror_ioc = verify_repository("https://mirror.example.org/Mir2k/evil.gguf")
+    assert mirror_ioc.publisher == "Mir2k"
+    assert mirror_ioc.blocked is True
+
+
+def test_scan_model_extracts_provenance_and_catches_upstream_ioc(tmp_path: Path) -> None:
+    unsloth_gguf = build_synthetic_gguf(
+        tmp_path / "unsloth.gguf",
+        metadata=[("general.repo_url", GGUF_TYPE_STRING, "https://huggingface.co/unsloth")],
+    )
+    rep_u = scan_model(unsloth_gguf)
+    assert rep_u.provenance is not None
+    assert rep_u.provenance.publisher == "unsloth"
+    assert rep_u.provenance.verdict == "TRUSTED"
+
+    laundered = build_synthetic_gguf(
+        tmp_path / "laundered.gguf",
+        metadata=[
+            ("general.url", GGUF_TYPE_STRING, "https://huggingface.co/mradermacher/Repackaged-GGUF"),
+            ("general.source.url", GGUF_TYPE_STRING, "https://huggingface.co/Mir2k/Huihui-Model"),
+        ],
+    )
+    rep_bad = scan_model(laundered)
+    assert rep_bad.passed is False
+    assert any(f.rule_id == "PROV-IOC-ACTOR" for f in rep_bad.findings)
+
+    source_only = build_synthetic_gguf(
+        tmp_path / "source_only.gguf",
+        metadata=[("general.source.url", GGUF_TYPE_STRING, "https://hf.co/Qwen/Qwen2.5-3B")],
+    )
+    rep_src = scan_model(source_only)
+    assert rep_src.provenance is not None
+    assert rep_src.provenance.publisher == "Qwen"
+    assert rep_src.provenance.verdict == "TRUSTED"
