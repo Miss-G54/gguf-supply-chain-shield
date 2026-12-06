@@ -12,6 +12,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
+from gguf_shield import __version__
 from gguf_shield.analyzers.template_ast import analyze_chat_template
 from gguf_shield.formats.gguf_parser import GGUF_MAGIC, inspect_gguf_stream
 from gguf_shield.formats.safetensors_parser import inspect_safetensors_stream
@@ -24,7 +25,7 @@ DEFAULT_MAX_BYTES = 32 * 1024 * 1024  # 32 MiB strict download cap (handles 262K
 DEFAULT_MAX_CACHED_CHUNKS = 128
 MAX_REDIRECT_HOPS = 5
 _CONTENT_RANGE_RE = re.compile(r"^bytes\s+(\d+)-(\d+)/(\d+|\*)$", re.IGNORECASE)
-_USER_AGENT = "gguf-supply-chain-shield/0.3.0 (range-header-scanner)"
+_USER_AGENT = f"gguf-supply-chain-shield/{__version__} (range-header-scanner)"
 
 
 class RemoteRangeError(RuntimeError):

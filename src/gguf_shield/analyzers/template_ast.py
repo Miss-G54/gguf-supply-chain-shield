@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from jinja2 import Environment, TemplateSyntaxError, nodes
+from jinja2.ext import Extension
 
 from gguf_shield.analyzers.ast_fold import fold_expr
 from gguf_shield.analyzers.template_rules import (
@@ -20,6 +21,17 @@ from gguf_shield.analyzers.template_rules import (
 from gguf_shield.models import Finding, Severity
 
 MAX_AST_DEPTH = 128
+
+
+class _HFGenerationExtension(Extension):
+    """No-op Jinja2 extension for Hugging Face's ``{% generation %}`` token-masking tag."""
+
+    tags = {"generation"}
+
+    def parse(self, parser: Any) -> list[nodes.Node]:
+        """Parse ``{% generation %}...{% endgeneration %}`` so its inner body is AST-audited."""
+        next(parser.stream)
+        return parser.parse_statements(("name:endgeneration",), drop_needle=True)
 
 
 def _condition_targets_user_content(test_node: nodes.Node) -> bool:
@@ -113,7 +125,7 @@ def analyze_chat_template(template: str, template_key: str = "tokenizer.chat_tem
     seen: set[tuple[str, str]] = set()
     scan_unicode_stego(template, template_key, findings)
 
-    env = Environment(autoescape=False)
+    env = Environment(autoescape=False, extensions=[_HFGenerationExtension])
     try:
         ast_root = env.parse(template)
     except TemplateSyntaxError as exc:
