@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from gguf_shield.analyzers.template_ast import analyze_chat_template
+from gguf_shield.formats.bundle_scanner import is_bundle_file, scan_bundle
 from gguf_shield.formats.gguf_parser import GGUF_MAGIC, inspect_gguf
 from gguf_shield.formats.safetensors_parser import inspect_safetensors
 from gguf_shield.models import FormatReport, ScanReport
@@ -109,8 +110,15 @@ def scan_model(
     hf_filename: str | None = None,
     hf_api_base: str = "https://huggingface.co",
 ) -> ScanReport:
-    """Run full static supply-chain security scan (binary bounds + Jinja AST + provenance + SHA-256 pin)."""
+    """Run full static supply-chain security scan (weights, model directories, configs, templates, provenance)."""
     file_path = Path(path)
+    if file_path.is_dir() or (file_path.is_file() and is_bundle_file(file_path)):
+        return scan_bundle(
+            file_path,
+            verify_repo=verify_repo,
+            custom_registry=custom_registry,
+            strict=strict,
+        )
     fmt_report = inspect_model_file(file_path)
     findings = list(fmt_report.findings)
 

@@ -18,9 +18,11 @@ Local LLM weight formats replaced unsafe Python `pickle` deserialization, yet re
 
 ## Core Capabilities
 
-### Layer 1 — Zero-Execution Static Scanner (`gguf-shield scan`, `inspect`, `verify-repo`)
-- **Zero-Copy GGUF v2/v3 & Safetensors Binary Bounds Inspector:** Streams headers and metadata in milliseconds with minimal RAM; enforces pre-allocation DoS bounds, `general.alignment` power-of-two checks, `split.no`/`split.count` shard validation, exact `GGML_TYPE` (`0..39`) sizing, `O(n log n)` interval overlap detection, and trailing EOF executable/shell/entropy inspection.
-- **Static Jinja2 `chat_template` AST Analyzer:** Parses templates via `jinja2.Environment(autoescape=False).parse()` (never `render()`/`eval()`) with a bounded pure-static AST constant folder (`+`, `~`, `%`, `|format`, `|join`, `|reverse`, slicing, branch-scoped `{% set %}`) defeating obfuscated SSTI escapes, NFKC dunder disguises, Unicode Tag smuggling (`U+E0000..U+E007F`), BiDi Trojan Source, Base64 cradles, and conditional prompt-injection logic bombs.
+### Layer 1 — Zero-Execution Static Scanner (`gguf-shield scan`, `scan-remote`, `inspect`, `verify-repo`)
+- **Zero-Download Remote HTTP `Range` Scanner (`gguf-shield scan-remote`):** Pre-scans remote multi-gigabyte `GGUF` / `Safetensors` weights (`https://...` or `hf://<owner>/<repo>/<file>`) by streaming only header + metadata + trailing 64 KiB EOF windows over `206 Partial Content` requests with DNS/IP SSRF blocking, hop-by-hop redirect validation (no HTTPS->HTTP downgrade), a strict `--max-bytes` cap, and immediate abort if the server ignores `Range` with an oversized `200 OK`.
+- **Zero-Copy GGUF v2/v3 & Safetensors Binary Bounds Inspector:** Streams headers and metadata in milliseconds with minimal RAM; enforces pre-allocation DoS bounds, duplicate metadata key parser-differential detection (`GGUF-META-DUPKEY`, `ST-HEADER-DUPKEY`), `general.alignment` power-of-two checks, `split.no`/`split.count` shard validation, exact `GGML_TYPE` (`0..39`) sizing, `O(n log n)` interval overlap detection, and trailing EOF executable/shell/entropy inspection.
+- **Model Directory, Hugging Face Config & Ollama `Modelfile` Scanner (`gguf-shield scan ./model_dir/`):** Audits `tokenizer_config.json` (string, list of named templates, or dict), `chat_template.json`, standalone `.jinja`/`.j2` files, `config.json` `auto_map` `trust_remote_code` hooks (local `HF-AUTOMAP-001` and cross-repo `HF-AUTOMAP-002`), bundled custom `.py` files (`HF-CUSTOM-PY`), `*.index.json` shard traversal/completeness (`ST-INDEX-TRAVERSAL`/`MISSING`), and Ollama `Modelfile` (`FROM`/`ADAPTER` path escapes and `TEMPLATE`/`SYSTEM` payloads).
+- **Static Jinja2 `chat_template` AST Analyzer:** Parses templates via `jinja2.Environment(autoescape=False).parse()` (never `render()`/`eval()`) with a bounded pure-static AST constant folder (`+`, `*`, `~`, `%`, `dict`/`list` indexing, ternary `CondExpr`, `|format`, `|join`, `|reverse`, `|first`/`|last`, safe `.replace`/`.join` folding, slicing, tuple unpacking, `{% set x %}...{% endset %}`, `{% with %}`, and branch-scoped `{% set %}`) defeating obfuscated SSTI escapes, NFKC dunder disguises, Unicode Tag smuggling (`U+E0000..U+E007F`), BiDi Trojan Source, Base64 cradles, and conditional prompt-injection logic bombs.
 - **Open Provenance & Typosquatting Registry (`CC0-1.0`):** Checks known malicious IOCs and homoglyph/leetspeak lookalikes (`unsl0th`, `goog1e`, Cyrillic confusables) using NFKC skeleton folding and Damerau-Levenshtein distance. Explicitly scopes `TRUSTED` to **distribution handle authenticity only** (never behavioral safety of weights).
 
 ### Layer 2 — Zero-Egress Dynamic Behavioral Canary Sandbox (`gguf-shield probe`)
@@ -72,6 +74,10 @@ gguf-shield scan ./model.gguf --hash-manifest ./SHA256SUMS
 gguf-shield scan ./model.gguf --verify-repo bartowski/Llama-3.2-1B-Instruct-GGUF --fetch-hf-sha256
 gguf-shield scan ./model.gguf --format sarif -o results.sarif
 gguf-shield scan ./model.safetensors --strict --format json
+gguf-shield scan ./hf-model-dir/ --format sarif -o bundle.sarif
+gguf-shield scan ./tokenizer_config.json
+gguf-shield scan ./Modelfile
+gguf-shield scan-remote hf://bartowski/Llama-3.2-1B-Instruct-GGUF/Llama-3.2-1B-Instruct-Q4_K_M.gguf
 ```
 
 ### 2. Dynamic behavioral canary probe (Aquarium)
@@ -135,7 +141,9 @@ src/gguf_shield/
 │   ├── binary_utils.py            # Streaming SHA-256, EOF magic/entropy inspection
 │   ├── gguf_types.py              # GGML_TYPE table & DoS-bounded scalar/array readers
 │   ├── gguf_parser.py             # Zero-copy GGUF v2/v3 header & interval bounds parser
-│   └── safetensors_parser.py      # Zero-copy Safetensors JSON header & bounds parser
+│   ├── safetensors_parser.py      # Zero-copy Safetensors JSON header & bounds parser
+│   ├── remote_reader.py           # Zero-download HTTP Range reader + SSRF/redirect guard
+│   └── bundle_scanner.py          # HF dir, tokenizer_config, auto_map, index & Modelfile scanner
 ├── analyzers/
 │   ├── ast_fold.py                # Bounded pure-static Jinja2 AST constant folder
 │   ├── template_rules.py          # Regex/Unicode/BiDi/Base64 template security rules

@@ -15,6 +15,11 @@ from gguf_shield.fingerprint.weight_profile import (
     compare_fingerprints,
 )
 from gguf_shield.formats.gguf_parser import GGUFFormatError
+from gguf_shield.formats.remote_reader import (
+    DEFAULT_MAX_BYTES,
+    RemoteRangeError,
+    scan_remote_model,
+)
 from gguf_shield.formats.safetensors_parser import SafetensorsFormatError
 from gguf_shield.models import Severity
 from gguf_shield.provenance.hf_hub import fetch_hf_model_hashes
@@ -59,8 +64,11 @@ def _build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     # scan
-    p_scan = sub.add_parser("scan", help="Run full static security scan on a GGUF or Safetensors file")
-    p_scan.add_argument("path", help="Path to .gguf or .safetensors model file")
+    p_scan = sub.add_parser(
+        "scan",
+        help="Run static security scan on a GGUF/Safetensors file, model dir, HF config, template, or Modelfile",
+    )
+    p_scan.add_argument("path", help="Path to model file, directory, tokenizer_config.json, .jinja, or Modelfile")
     p_scan.add_argument("--format", choices=("text", "json", "sarif"), default="text")
     p_scan.add_argument("--strict", action="store_true", help="Fail (exit 1) on MEDIUM+ findings")
     p_scan.add_argument("--verify-repo", default=None, help="Optional HF URL or 'publisher/repo'")
@@ -96,6 +104,29 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Hugging Face Hub base URL (default: https://huggingface.co)",
     )
     p_scan.add_argument("-o", "--output", default=None, help="Write report to file instead of stdout")
+
+    # scan-remote (Zero-download HTTP Range header/EOF scanner)
+    p_rem = sub.add_parser(
+        "scan-remote",
+        help="Pre-download scan of remote GGUF/Safetensors via HTTP Range requests (header + EOF only)",
+    )
+    p_rem.add_argument("url", help="HTTPS URL or hf://<owner>/<repo>/<path/to/model.gguf>")
+    p_rem.add_argument("--format", choices=("text", "json", "sarif"), default="text")
+    p_rem.add_argument("--strict", action="store_true", help="Fail (exit 1) on MEDIUM+ findings")
+    p_rem.add_argument("--verify-repo", default=None, help="Optional HF URL or 'publisher/repo'")
+    p_rem.add_argument("--registry", default=None, help="Optional custom JSON provenance registry overlay")
+    p_rem.add_argument("--hf-revision", default="main", help="HF branch/tag/commit for hf:// URIs")
+    p_rem.add_argument("--hf-api-base", default="https://huggingface.co", help="HF Hub base URL")
+    p_rem.add_argument("--timeout", type=float, default=20.0, help="Per-request socket timeout (seconds)")
+    p_rem.add_argument(
+        "--max-bytes",
+        type=int,
+        default=DEFAULT_MAX_BYTES,
+        help=f"Strict byte download cap (default: {DEFAULT_MAX_BYTES})",
+    )
+    p_rem.add_argument("--allow-private-hosts", action="store_true", help="Opt-in loopback/private hosts")
+    p_rem.add_argument("--allow-insecure-http", action="store_true", help="Opt-in plain HTTP URLs")
+    p_rem.add_argument("-o", "--output", default=None, help="Write report to file instead of stdout")
 
     # probe (Dynamic Zero-Egress Behavioral Canary Sandbox)
     p_probe = sub.add_parser(
@@ -336,6 +367,34 @@ def main(argv: Sequence[str] | None = None) -> int:
             _write_output(out, args.output)
             return 0 if report.passed else 1
 
+        if args.command == "scan-remote":
+            report = scan_remote_model(
+                args.url,
+                verify_repo=args.verify_repo,
+                custom_registry=args.registry,
+                strict=args.strict,
+                hf_revision=args.hf_revision,
+                hf_api_base=args.hf_api_base,
+                timeout=args.timeout,
+                max_bytes=args.max_bytes,
+                allow_private_hosts=args.allow_private_hosts,
+                allow_insecure_http=args.allow_insecure_http,
+            )
+            if args.format == "json":
+                out = json.dumps(report.to_dict(), indent=2, ensure_ascii=False)
+            elif args.format == "sarif":
+                out = json.dumps(report_to_sarif(report), indent=2, ensure_ascii=False)
+            else:
+                out = format_scan_text(report)
+                rs = report.format_report.metadata.get("_remote_scan")
+                if isinstance(rs, dict):
+                    out += (
+                        f"\nRemote Range stats: fetched {rs['bytes_fetched']} / {rs['total_size']} bytes "
+                        f"in {rs['request_count']} requests ({rs['bandwidth_saved_pct']}% saved)"
+                    )
+            _write_output(out, args.output)
+            return 0 if report.passed else 1
+
         if args.command == "probe":
             return _cmd_probe(args)
 
@@ -379,6 +438,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         OSError,
         ValueError,
         GGUFFormatError,
+        RemoteRangeError,
         SafetensorsFormatError,
         SandboxClientError,
         DockerAquariumError,

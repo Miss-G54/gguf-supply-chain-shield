@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from gguf_shield.formats.binary_utils import (
     EXECUTABLE_MAGICS,
@@ -35,6 +35,7 @@ __all__ = [
     "GGUF_TYPE_UINT32",
     "GGUFFormatError",
     "inspect_gguf",
+    "inspect_gguf_stream",
 ]
 
 
@@ -63,9 +64,15 @@ def inspect_gguf(path: str | Path) -> FormatReport:
     """Inspect GGUF v2/v3 file headers, tensor offsets, split metadata, and EOF bounds."""
     file_path = Path(path)
     file_size = file_path.stat().st_size
+    with file_path.open("rb") as fh:
+        return inspect_gguf_stream(fh, file_size, label=str(file_path))
+
+
+def inspect_gguf_stream(fh: BinaryIO, file_size: int, *, label: str = "<stream>") -> FormatReport:
+    """Inspect a GGUF v2/v3 seekable binary stream (local file or HTTP Range reader)."""
     findings: list[Finding] = []
 
-    with file_path.open("rb") as fh:
+    if True:
         reader = BoundedGGUFReader(fh, file_size)
         if file_size < 24:
             raise GGUFFormatError(f"File too small ({file_size} bytes) to be a valid GGUF header")
@@ -96,6 +103,8 @@ def inspect_gguf(path: str | Path) -> FormatReport:
 
         metadata: dict[str, Any] = {}
         chat_templates: dict[str, str] = {}
+        dup_keys: set[str] = set()
+        dup_tpl_counter = 0
         for _ in range(kv_count):
             key, klen, _ = reader.read_string(max_store=MAX_KEY_LEN)
             if klen == 0 or klen > MAX_KEY_LEN:
@@ -103,11 +112,32 @@ def inspect_gguf(path: str | Path) -> FormatReport:
             vtype = reader.read_u32()
             val, raw_head = reader.read_value(vtype)
             _check_metadata_value(key, raw_head, findings)
+            if key in metadata and key not in dup_keys:
+                dup_keys.add(key)
+                findings.append(
+                    Finding(
+                        rule_id="GGUF-META-DUPKEY",
+                        severity=Severity.HIGH,
+                        category="binary_metadata",
+                        title=f"Duplicate GGUF metadata key detected: {key}",
+                        message=(
+                            f"Metadata key {key!r} appears multiple times; first-wins vs last-wins "
+                            "parsers can disagree on security-sensitive fields like chat_template."
+                        ),
+                        location=f"metadata:{key}",
+                        evidence=key,
+                        remediation="Reject or rebuild the GGUF file with unique metadata keys.",
+                    )
+                )
             metadata[key] = val
             if (key == "tokenizer.chat_template" or key.startswith("tokenizer.chat_template.")) and isinstance(
                 val, str
             ):
-                chat_templates[key] = val
+                if key in chat_templates:
+                    dup_tpl_counter += 1
+                    chat_templates[f"{key}#dup{dup_tpl_counter}"] = val
+                else:
+                    chat_templates[key] = val
 
         raw_align = metadata.get("general.alignment", 32)
         alignment = 32
@@ -337,7 +367,7 @@ def inspect_gguf(path: str | Path) -> FormatReport:
             )
 
     return FormatReport(
-        path=str(file_path),
+        path=label,
         file_format="gguf",
         format_version=f"v{version}",
         file_size=file_size,

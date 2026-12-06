@@ -37,6 +37,18 @@ DANGEROUS_DUNDERS: frozenset[str] = frozenset(
         "f_globals",
         "f_builtins",
         "f_locals",
+        "f_back",
+        "f_code",
+        "tb_frame",
+        "tb_next",
+        "gi_code",
+        "cr_code",
+        "ag_code",
+        "__getstate__",
+        "__setstate__",
+        "__prepare__",
+        "__init_subclass__",
+        "__wrapped__",
     }
 )
 

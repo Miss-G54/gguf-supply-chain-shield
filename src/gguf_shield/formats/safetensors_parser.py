@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import struct
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from gguf_shield.formats.binary_utils import inspect_trailing_eof
 from gguf_shield.models import Finding, FormatReport, Severity, TensorInfo
@@ -84,12 +84,20 @@ def inspect_safetensors(path: str | Path) -> FormatReport:
     """Inspect a .safetensors header, tensor data_offsets, __metadata__, and EOF bounds."""
     file_path = Path(path)
     file_size = file_path.stat().st_size
+    with file_path.open("rb") as fh:
+        return inspect_safetensors_stream(fh, file_size, label=str(file_path))
+
+
+def inspect_safetensors_stream(
+    fh: BinaryIO, file_size: int, *, label: str = "<stream>"
+) -> FormatReport:
+    """Inspect a .safetensors seekable binary stream (local file or HTTP Range reader)."""
     findings: list[Finding] = []
 
     if file_size < 8:
         raise SafetensorsFormatError(f"File too small ({file_size} bytes) for safetensors header")
 
-    with file_path.open("rb") as fh:
+    if True:
         header_len = int(struct.unpack("<Q", fh.read(8))[0])
         if header_len == 0:
             raise SafetensorsFormatError("Safetensors header length is 0")
@@ -313,7 +321,7 @@ def inspect_safetensors(path: str | Path) -> FormatReport:
             )
 
     return FormatReport(
-        path=str(file_path),
+        path=label,
         file_format="safetensors",
         format_version="1",
         file_size=file_size,

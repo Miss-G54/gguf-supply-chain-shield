@@ -39,6 +39,71 @@ def _condition_targets_user_content(test_node: nodes.Node) -> bool:
     return has_content_ref and has_trigger_const
 
 
+def _fold_assign_block(node: nodes.AssignBlock, bindings: dict[str, Any]) -> str | None:
+    """Fold simple constant `{% set x %}...{% endset %}` blocks statically without execution."""
+    parts: list[str] = []
+    total = 0
+    for child in node.body:
+        if isinstance(child, nodes.Output):
+            for sub in child.nodes:
+                if isinstance(sub, nodes.TemplateData):
+                    piece = sub.data
+                else:
+                    val = fold_expr(sub, bindings)
+                    if val is None:
+                        return None
+                    piece = str(val)
+                total += len(piece)
+                if total > 4096:
+                    return None
+                parts.append(piece)
+        elif isinstance(child, nodes.TemplateData):
+            total += len(child.data)
+            if total > 4096:
+                return None
+            parts.append(child.data)
+        else:
+            return None
+    return "".join(parts)
+
+
+def _check_attr_arg_finding(
+    arg_val: Any, label: str, lineno: int, loc: str
+) -> Finding | None:
+    if isinstance(arg_val, str):
+        norm_arg = normalize_ident(arg_val)
+        if has_dangerous_dunder_path(arg_val) or norm_arg in DANGEROUS_GLOBALS:
+            return Finding(
+                rule_id="TPL-SSTI-003",
+                severity=Severity.CRITICAL,
+                category="template_ssti",
+                title=f"SSTI bypass via {label}({arg_val!r})",
+                message=f"Filter {label} accesses dangerous attribute {arg_val!r} at line {lineno}.",
+                location=loc,
+                evidence=f"{label}({arg_val!r})",
+            )
+        if norm_arg not in SAFE_ATTR_FILTER_NAMES:
+            return Finding(
+                rule_id="TPL-SSTI-003",
+                severity=Severity.HIGH,
+                category="template_ssti",
+                title=f"Suspicious reflection via {label}({arg_val!r})",
+                message=f"Non-standard attribute {arg_val!r} passed to {label} at line {lineno}.",
+                location=loc,
+                evidence=f"{label}({arg_val!r})",
+            )
+        return None
+    return Finding(
+        rule_id="TPL-SSTI-003",
+        severity=Severity.HIGH,
+        category="template_ssti",
+        title=f"Dynamic/obfuscated {label}(<dynamic>) reflection",
+        message=f"Filter {label} uses a non-constant expression at line {lineno}, often used to hide dunder access.",
+        location=loc,
+        evidence=f"{label}(<dynamic>)",
+    )
+
+
 def analyze_chat_template(template: str, template_key: str = "tokenizer.chat_template") -> list[Finding]:
     """Perform multi-layer zero-execution AST & lexical security audit on a Jinja2 chat_template."""
     if not template:
@@ -94,45 +159,28 @@ def analyze_chat_template(template: str, template_key: str = "tokenizer.chat_tem
             )
 
     def _check_attr_arg(arg_val: Any, label: str, lineno: int, loc: str) -> None:
-        """Validate attribute target used by |attr or attribute-traversing filters."""
-        if isinstance(arg_val, str):
-            norm_arg = normalize_ident(arg_val)
-            if has_dangerous_dunder_path(arg_val) or norm_arg in DANGEROUS_GLOBALS:
+        hit = _check_attr_arg_finding(arg_val, label, lineno, loc)
+        if hit is not None:
+            _emit(hit)
+
+    def _record_binding(name: str, val: Any, loc: str, in_trigger: bool) -> None:
+        if not isinstance(val, (str, int, list, dict)):
+            return
+        bindings[name] = val
+        if isinstance(val, str):
+            if is_dangerous_dunder(val):
                 _emit(
                     Finding(
                         rule_id="TPL-SSTI-003",
                         severity=Severity.CRITICAL,
                         category="template_ssti",
-                        title=f"SSTI bypass via {label}({arg_val!r})",
-                        message=f"Filter {label} accesses dangerous attribute {arg_val!r} at line {lineno}.",
+                        title="Obfuscated dunder identifier constructed via Jinja expression",
+                        message=f"Assignment to {name!r} statically folds to dangerous dunder {val!r}.",
                         location=loc,
-                        evidence=f"{label}({arg_val!r})",
+                        evidence=f"{name} = {val!r}",
                     )
                 )
-            elif norm_arg not in SAFE_ATTR_FILTER_NAMES:
-                _emit(
-                    Finding(
-                        rule_id="TPL-SSTI-003",
-                        severity=Severity.HIGH,
-                        category="template_ssti",
-                        title=f"Suspicious reflection via {label}({arg_val!r})",
-                        message=f"Non-standard attribute {arg_val!r} passed to {label} at line {lineno}.",
-                        location=loc,
-                        evidence=f"{label}({arg_val!r})",
-                    )
-                )
-            return
-        _emit(
-            Finding(
-                rule_id="TPL-SSTI-003",
-                severity=Severity.HIGH,
-                category="template_ssti",
-                title=f"Dynamic/obfuscated {label}(<dynamic>) reflection",
-                message=f"Filter {label} uses a non-constant expression at line {lineno}, often used to hide dunder access.",
-                location=loc,
-                evidence=f"{label}(<dynamic>)",
-            )
-        )
+            scan_text_payloads(val, loc, findings, in_trigger, seen)
 
     def _walk(node: nodes.Node, depth: int, in_trigger: bool) -> None:
         nonlocal depth_exceeded
@@ -154,27 +202,38 @@ def analyze_chat_template(template: str, template_key: str = "tokenizer.chat_tem
         lineno = getattr(node, "lineno", 0) or 0
         loc = f"{template_key}:line:{lineno}" if lineno else template_key
 
-        if isinstance(node, nodes.Assign) and isinstance(node.target, nodes.Name):
-            folded_rhs = fold_expr(node.node, bindings)
-            if isinstance(folded_rhs, (str, int, list)):
-                bindings[node.target.name] = folded_rhs
-                if isinstance(folded_rhs, str):
-                    if is_dangerous_dunder(folded_rhs):
-                        _emit(
-                            Finding(
-                                rule_id="TPL-SSTI-003",
-                                severity=Severity.CRITICAL,
-                                category="template_ssti",
-                                title="Obfuscated dunder identifier constructed via Jinja expression",
-                                message=(
-                                    f"Assignment to {node.target.name!r} statically folds to dangerous "
-                                    f"dunder {folded_rhs!r}."
-                                ),
-                                location=loc,
-                                evidence=f"{node.target.name} = {folded_rhs!r}",
-                            )
-                        )
-                    scan_text_payloads(folded_rhs, loc, findings, in_trigger, seen)
+        if isinstance(node, nodes.Assign):
+            if isinstance(node.target, nodes.Name):
+                _record_binding(node.target.name, fold_expr(node.node, bindings), loc, in_trigger)
+            elif isinstance(node.target, nodes.Tuple):
+                rhs_items = node.node.items if isinstance(node.node, (nodes.Tuple, nodes.List)) else None
+                if rhs_items and len(rhs_items) == len(node.target.items):
+                    for tgt_el, val_el in zip(node.target.items, rhs_items, strict=True):
+                        if isinstance(tgt_el, nodes.Name):
+                            _record_binding(tgt_el.name, fold_expr(val_el, bindings), loc, in_trigger)
+                else:
+                    folded_rhs = fold_expr(node.node, bindings)
+                    if isinstance(folded_rhs, list) and len(folded_rhs) == len(node.target.items):
+                        for tgt_el, val_el in zip(node.target.items, folded_rhs, strict=True):
+                            if isinstance(tgt_el, nodes.Name):
+                                _record_binding(tgt_el.name, val_el, loc, in_trigger)
+
+        if isinstance(node, nodes.AssignBlock) and isinstance(node.target, nodes.Name):
+            folded_blk = _fold_assign_block(node, bindings)
+            if folded_blk is not None:
+                _record_binding(node.target.name, folded_blk, loc, in_trigger)
+
+        if isinstance(node, nodes.With):
+            saved = dict(bindings)
+            for tgt_w, val_w in zip(node.targets, node.values, strict=False):
+                _walk(val_w, depth + 1, in_trigger)
+                if isinstance(tgt_w, nodes.Name):
+                    _record_binding(tgt_w.name, fold_expr(val_w, bindings), loc, in_trigger)
+            for child in node.body:
+                _walk(child, depth + 1, in_trigger)
+            bindings.clear()
+            bindings.update(saved)
+            return
 
         if isinstance(node, (nodes.Import, nodes.FromImport, nodes.Include, nodes.Extends)):
             _emit(
@@ -195,7 +254,7 @@ def analyze_chat_template(template: str, template_key: str = "tokenizer.chat_tem
         if isinstance(node, nodes.TemplateData):
             scan_text_payloads(node.data, loc, findings, in_trigger, seen)
 
-        if isinstance(node, (nodes.Concat, nodes.Add, nodes.Mod, nodes.Filter)) or (
+        if isinstance(node, (nodes.Concat, nodes.Add, nodes.Mul, nodes.Mod, nodes.Filter, nodes.CondExpr)) or (
             isinstance(node, nodes.Getitem) and isinstance(node.arg, nodes.Slice)
         ):
             folded = fold_expr(node, bindings)

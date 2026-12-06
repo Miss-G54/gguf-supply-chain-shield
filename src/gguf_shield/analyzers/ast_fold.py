@@ -102,6 +102,43 @@ def _fold_inner(node: nodes.Node | None, bindings: dict[str, Any], depth: int) -
             return left + right
         return _UNRESOLVED
 
+    if isinstance(node, nodes.Mul):
+        left = _fold_inner(node.left, bindings, depth + 1)
+        right = _fold_inner(node.right, bindings, depth + 1)
+        if isinstance(left, str) and isinstance(right, int) and not isinstance(right, bool):
+            if 0 <= right <= MAX_FOLD_STRING_LEN and len(left) * right <= MAX_FOLD_STRING_LEN:
+                return left * right
+        if isinstance(right, str) and isinstance(left, int) and not isinstance(left, bool):
+            if 0 <= left <= MAX_FOLD_STRING_LEN and len(right) * left <= MAX_FOLD_STRING_LEN:
+                return right * left
+        if (
+            isinstance(left, int)
+            and isinstance(right, int)
+            and not isinstance(left, bool)
+            and not isinstance(right, bool)
+        ):
+            return left * right
+        return _UNRESOLVED
+
+    if isinstance(node, nodes.Dict):
+        if len(node.items) > MAX_FOLD_LIST_LEN:
+            return _UNRESOLVED
+        mapping: dict[Any, Any] = {}
+        for pair in node.items:
+            k = _fold_inner(pair.key, bindings, depth + 1)
+            v = _fold_inner(pair.value, bindings, depth + 1)
+            if k is _UNRESOLVED or v is _UNRESOLVED or not isinstance(k, (str, int, float, bool)):
+                return _UNRESOLVED
+            mapping[k] = v
+        return mapping
+
+    if isinstance(node, nodes.CondExpr):
+        test_v = _fold_inner(node.test, bindings, depth + 1)
+        if test_v is not _UNRESOLVED:
+            branch = node.expr1 if bool(test_v) else node.expr2
+            return _fold_inner(branch, bindings, depth + 1)
+        return _UNRESOLVED
+
     if isinstance(node, nodes.Mod):
         left = _fold_inner(node.left, bindings, depth + 1)
         right = _fold_inner(node.right, bindings, depth + 1)
@@ -111,7 +148,7 @@ def _fold_inner(node: nodes.Node | None, bindings: dict[str, Any], depth: int) -
 
     if isinstance(node, nodes.Getitem):
         base = _fold_inner(node.node, bindings, depth + 1)
-        if isinstance(base, str) and isinstance(node.arg, nodes.Slice):
+        if isinstance(base, (str, list)) and isinstance(node.arg, nodes.Slice):
             start = _fold_inner(node.arg.start, bindings, depth + 1) if node.arg.start else None
             stop = _fold_inner(node.arg.stop, bindings, depth + 1) if node.arg.stop else None
             step = _fold_inner(node.arg.step, bindings, depth + 1) if node.arg.step else None
@@ -119,6 +156,41 @@ def _fold_inner(node: nodes.Node | None, bindings: dict[str, Any], depth: int) -
                 return _UNRESOLVED
             if all(v is None or isinstance(v, int) for v in (start, stop, step)) and step != 0:
                 return base[slice(start, stop, step)]
+        if isinstance(base, (str, list)):
+            idx = _fold_inner(node.arg, bindings, depth + 1)
+            if isinstance(idx, int) and not isinstance(idx, bool) and -len(base) <= idx < len(base):
+                return base[idx]
+        if isinstance(base, dict):
+            key = _fold_inner(node.arg, bindings, depth + 1)
+            if isinstance(key, (str, int, float, bool)) and key in base:
+                return base[key]
+        return _UNRESOLVED
+
+    if isinstance(node, nodes.Call) and isinstance(node.node, nodes.Getattr) and not node.kwargs:
+        recv = _fold_inner(node.node.node, bindings, depth + 1)
+        if isinstance(recv, str):
+            mname = node.node.attr
+            cargs = [_fold_inner(a, bindings, depth + 1) for a in node.args]
+            if any(a is _UNRESOLVED for a in cargs):
+                return _UNRESOLVED
+            if mname == "lower" and not cargs:
+                return recv.lower()
+            if mname == "upper" and not cargs:
+                return recv.upper()
+            if mname == "strip" and (not cargs or (len(cargs) == 1 and isinstance(cargs[0], str))):
+                return recv.strip(cargs[0]) if cargs else recv.strip()
+            if mname == "join" and len(cargs) == 1 and isinstance(cargs[0], (list, str)):
+                joined = recv.join(str(x) for x in cargs[0])
+                return joined if len(joined) <= MAX_FOLD_STRING_LEN else _UNRESOLVED
+            if (
+                mname == "replace"
+                and len(cargs) >= 2
+                and isinstance(cargs[0], str)
+                and isinstance(cargs[1], str)
+            ):
+                count = cargs[2] if len(cargs) == 3 and isinstance(cargs[2], int) else -1
+                replaced = recv.replace(cargs[0], cargs[1], count)
+                return replaced if len(replaced) <= MAX_FOLD_STRING_LEN else _UNRESOLVED
         return _UNRESOLVED
 
     if isinstance(node, nodes.Filter):
@@ -164,6 +236,16 @@ def _fold_inner(node: nodes.Node | None, bindings: dict[str, Any], depth: int) -
         if fname == "string":
             s = str(target)
             return s if len(s) <= MAX_FOLD_STRING_LEN else _UNRESOLVED
+        if fname == "first" and isinstance(target, (list, str)) and target:
+            return target[0]
+        if fname == "last" and isinstance(target, (list, str)) and target:
+            return target[-1]
+        if fname == "list" and isinstance(target, str) and len(target) <= MAX_FOLD_LIST_LEN:
+            return list(target)
+        if fname == "capitalize" and isinstance(target, str):
+            return target.capitalize()
+        if fname == "title" and isinstance(target, str):
+            return target.title()
         if fname == "replace" and isinstance(target, str) and len(fargs) >= 2:
             if isinstance(fargs[0], str) and isinstance(fargs[1], str):
                 replaced = target.replace(fargs[0], fargs[1])
