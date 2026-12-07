@@ -6,6 +6,11 @@ import re
 from pathlib import Path
 from typing import Any
 
+from gguf_shield.analyzers.lora_audit import (
+    audit_gguf_adapter,
+    audit_peft_adapter_config,
+    is_adapter_config_name,
+)
 from gguf_shield.analyzers.template_ast import analyze_chat_template
 from gguf_shield.analyzers.template_rules import scan_text_payloads, scan_unicode_stego
 from gguf_shield.formats.gguf_parser import inspect_gguf
@@ -24,10 +29,10 @@ _DIRECTIVE_RE = re.compile(r"^\s*(FROM|TEMPLATE|SYSTEM|ADAPTER)\s+(.*)$", re.IGN
 
 
 def is_bundle_file(path: Path) -> bool:
-    """Return True if path is a standalone model template, HF config, index, or Ollama Modelfile."""
+    """Return True if path is a standalone model template, HF/PEFT config, index, or Ollama Modelfile."""
     name = path.name
     low = name.lower()
-    if low in _TEMPLATE_JSON_NAMES or low in _CONFIG_JSON_NAMES:
+    if low in _TEMPLATE_JSON_NAMES or low in _CONFIG_JSON_NAMES or is_adapter_config_name(low):
         return True
     if low == "modelfile" or low.endswith(".modelfile"):
         return True
@@ -232,7 +237,12 @@ def _scan_modelfile(path: Path, rel: str, findings: list[Finding]) -> None:
 
 
 def _scan_single_companion(
-    file_path: Path, rel: str, findings: list[Finding], templates: dict[str, str]
+    file_path: Path,
+    rel: str,
+    findings: list[Finding],
+    templates: dict[str, str],
+    *,
+    custom_registry: str | Path | None = None,
 ) -> None:
     low = file_path.name.lower()
     if file_path.suffix.lower() in _TEMPLATE_EXTS:
@@ -246,7 +256,8 @@ def _scan_single_companion(
     if low.endswith(".index.json"):
         _scan_safetensors_index(file_path, rel, findings)
         return
-    if low in _TEMPLATE_JSON_NAMES or low in _CONFIG_JSON_NAMES:
+    is_adapter = is_adapter_config_name(low)
+    if low in _TEMPLATE_JSON_NAMES or low in _CONFIG_JSON_NAMES or is_adapter:
         try:
             data = json.loads(_read_bounded_text(file_path))
         except json.JSONDecodeError as exc:
@@ -269,6 +280,8 @@ def _scan_single_companion(
                     findings.extend(analyze_chat_template(tbody, template_key=tkey))
             if low in _CONFIG_JSON_NAMES:
                 _scan_automap(data, rel, findings)
+            if is_adapter:
+                findings.extend(audit_peft_adapter_config(data, rel, custom_registry=custom_registry))
 
 
 def scan_bundle(
@@ -289,7 +302,7 @@ def scan_bundle(
     if target.is_file():
         total_size = target.stat().st_size
         scanned_files.append(target.name)
-        _scan_single_companion(target, target.name, findings, templates)
+        _scan_single_companion(target, target.name, findings, templates, custom_registry=custom_registry)
         fmt_label = "bundle-file"
     elif target.is_dir():
         fmt_label = "model-bundle"
@@ -304,6 +317,7 @@ def scan_bundle(
                 tensor_count += fr.tensor_count
                 scanned_files.append(rel)
                 findings.extend(fr.findings)
+                findings.extend(audit_gguf_adapter(fr, custom_registry=custom_registry))
                 for tk, tb in sorted(fr.chat_templates.items()):
                     key = f"{rel}:{tk}"
                     templates[key] = tb
@@ -321,7 +335,7 @@ def scan_bundle(
             elif is_bundle_file(child):
                 total_size += child.stat().st_size
                 scanned_files.append(rel)
-                _scan_single_companion(child, rel, findings, templates)
+                _scan_single_companion(child, rel, findings, templates, custom_registry=custom_registry)
             elif child.suffix.lower() == ".py":
                 scanned_files.append(rel)
                 findings.append(

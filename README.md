@@ -39,8 +39,11 @@ Local LLM weight formats replaced unsafe Python `pickle` deserialization, yet re
 - **Zero-Copy Weight Profile:** Computes a quantization-invariant tensor topology SHA-256 (`architecture` + sorted tensor names/shapes), dtype histogram, unmerged LoRA/adapter tensor scan (`FPR-ADAPTER-001`), and bounded anchor-tensor byte-slice digests + Shannon entropy.
 - **Deterministic `T=0` Logit Fingerprinting (`--endpoint`):** Captures top-k token log-probabilities across 10 diverse canonical factual/code/logic anchor prompts and compares against a known-good baseline (`--baseline`), flagging architecture substitution, topology mismatch, unexpected adapters, or severe Total Variation (TV) and symmetric Jensen-Shannon Divergence (JSD) drift (`FPR-LOGIT-001`) caused by undisclosed fine-tunes.
 
-### Open SPDX 3.0.1 AI Model SBOM & SARIF 2.1.0 (`gguf-shield sbom`)
+### Open SPDX 3.0.1 AI Model SBOM, Drift Diff & SARIF 2.1.0 (`gguf-shield sbom`, `diff`)
 - Generates SPDX 3.0.1 JSON-LD (`ai_AIPackage` + `software_File` + `SoftwareAgent` + `Tool`) with chunked streaming SHA-256 (or explicit `--fast-hash`) and canonical JSON SBOMs, plus SARIF 2.1.0 reports for native GitHub Code Scanning.
+- **Provenance & SBOM Drift Detector (`gguf-shield diff old.spdx.json new.spdx.json`):** Compares SPDX 3.0.1 JSON-LD and/or canonical model SBOMs (including cross-format comparisons) to catch silent SHA-256 drift, architecture substitution (`SBOM-DIFF-ARCH`), Jinja2 `chat_template` hash tampering (`SBOM-DIFF-TEMPLATE`), tensor count / dtype changes, appended EOF trailing bytes, provenance shifts, and security gate regressions (`--format text|json|sarif`, `--strict`, `--fail-on-drift`).
+- **LoRA Adapter Security Audit (`.gguf` & PEFT `adapter_config.json`):** Audits PEFT `adapter_config*.json` (`base_model_name_or_path` traversal/URL/typosquat checks, `auto_mapping` cross-repo hooks, `revision` injection, abnormal `r` / `lora_alpha / r` scaling ratios, Unicode stego) and GGUF LoRA adapters (undeclared embedded `.lora_a`/`.lora_b` tensors in base models, unpaired A/B projections, invalid `adapter.lora.alpha`, extreme scaling) with zero false positives on normal base weights.
+- **Batch Remote Range Scanning (`gguf-shield scan-remote --from-file targets.txt`):** Scans deduplicated lists of HTTPS URLs / `hf://` URIs (comments & blank lines ignored, `-` for stdin) outputting aggregate text, JSON, or merged SARIF 2.1.0 (`--fail-fast` supported).
 
 ---
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from gguf_shield.analyzers.lora_audit import audit_gguf_adapter
 from gguf_shield.analyzers.template_ast import analyze_chat_template
 from gguf_shield.formats.bundle_scanner import is_bundle_file, scan_bundle
 from gguf_shield.formats.gguf_parser import GGUF_MAGIC, inspect_gguf
@@ -121,6 +122,7 @@ def scan_model(
         )
     fmt_report = inspect_model_file(file_path)
     findings = list(fmt_report.findings)
+    findings.extend(audit_gguf_adapter(fmt_report, custom_registry=custom_registry))
 
     for tpl_key, tpl_body in sorted(fmt_report.chat_templates.items()):
         findings.extend(analyze_chat_template(tpl_body, template_key=tpl_key))
