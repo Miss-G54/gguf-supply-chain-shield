@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gguf-supply-chain-shield"
-version = "0.4.0"
-description = "Three-layer local AI model security: zero-execution GGUF/Safetensors scanner & Jinja2 AST auditor, zero-egress behavioral canary sandbox (deceptive-alignment & exfiltration probe), weight/logit fingerprinter, and SPDX 3.0.1 AI Model SBOM generator."
+version = "0.5.0"
+description = "Three-layer local AI model security: zero-execution GGUF/Safetensors/Pickle/PyTorch scanner, Jinja2 & trust_remote_code Python AST auditor, zero-egress behavioral canary sandbox, weight/logit fingerprinter, and SPDX 3.0.1 AI Model SBOM generator."
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.10"

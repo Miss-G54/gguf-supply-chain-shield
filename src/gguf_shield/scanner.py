@@ -8,6 +8,7 @@ from gguf_shield.analyzers.lora_audit import audit_gguf_adapter
 from gguf_shield.analyzers.template_ast import analyze_chat_template
 from gguf_shield.formats.bundle_scanner import is_bundle_file, scan_bundle
 from gguf_shield.formats.gguf_parser import GGUF_MAGIC, inspect_gguf
+from gguf_shield.formats.pickle_scanner import inspect_pickle, is_pickle_artifact
 from gguf_shield.formats.safetensors_parser import inspect_safetensors
 from gguf_shield.models import FormatReport, ScanReport
 from gguf_shield.provenance.hf_hub import fetch_hf_model_hashes, resolve_hf_file_sha256
@@ -16,7 +17,7 @@ from gguf_shield.provenance.registry import verify_repository
 
 
 def detect_format(path: Path) -> str:
-    """Detect whether a file is GGUF or Safetensors using magic bytes with extension fallback."""
+    """Detect whether a file is GGUF, Safetensors, or Pickle/PyTorch using magic bytes & extension."""
     with path.open("rb") as fh:
         head = fh.read(4)
     if head == GGUF_MAGIC:
@@ -26,24 +27,28 @@ def detect_format(path: Path) -> str:
         return "gguf"
     if suffix == ".safetensors":
         return "safetensors"
+    if is_pickle_artifact(path):
+        return "pickle"
     # Probe safetensors 8-byte header length + opening '{'
     with path.open("rb") as fh:
         raw = fh.read(9)
     if len(raw) == 9 and raw[8:9] == b"{":
         return "safetensors"
     raise ValueError(
-        f"Unrecognized model format for {path.name!r}; expected GGUF (.gguf) or Safetensors (.safetensors)"
+        f"Unrecognized model format for {path.name!r}; expected GGUF (.gguf), Safetensors (.safetensors), or Pickle/PyTorch (.pt/.pth/.bin/.pkl)"
     )
 
 
 def inspect_model_file(path: str | Path) -> FormatReport:
-    """Zero-copy format inspection dispatching automatically to GGUF or Safetensors."""
+    """Zero-copy format inspection dispatching automatically to GGUF, Safetensors, or Pickle/PyTorch."""
     file_path = Path(path)
     if not file_path.is_file():
         raise FileNotFoundError(f"Model file not found: {file_path}")
     fmt = detect_format(file_path)
     if fmt == "gguf":
         return inspect_gguf(file_path)
+    if fmt == "pickle":
+        return inspect_pickle(file_path)
     return inspect_safetensors(file_path)
 
 

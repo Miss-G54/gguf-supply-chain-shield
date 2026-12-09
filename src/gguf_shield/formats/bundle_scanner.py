@@ -11,9 +11,11 @@ from gguf_shield.analyzers.lora_audit import (
     audit_peft_adapter_config,
     is_adapter_config_name,
 )
+from gguf_shield.analyzers.remote_code_ast import analyze_python_file
 from gguf_shield.analyzers.template_ast import analyze_chat_template
 from gguf_shield.analyzers.template_rules import scan_text_payloads, scan_unicode_stego
 from gguf_shield.formats.gguf_parser import inspect_gguf
+from gguf_shield.formats.pickle_scanner import inspect_pickle, is_pickle_artifact
 from gguf_shield.formats.safetensors_parser import inspect_safetensors
 from gguf_shield.models import Finding, FormatReport, ScanReport, Severity
 from gguf_shield.provenance.registry import verify_repository
@@ -37,6 +39,8 @@ def is_bundle_file(path: Path) -> bool:
     if low == "modelfile" or low.endswith(".modelfile"):
         return True
     if low.endswith(".index.json"):
+        return True
+    if path.suffix.lower() == ".py":
         return True
     return path.suffix.lower() in _TEMPLATE_EXTS
 
@@ -256,6 +260,9 @@ def _scan_single_companion(
     if low.endswith(".index.json"):
         _scan_safetensors_index(file_path, rel, findings)
         return
+    if file_path.suffix.lower() == ".py":
+        findings.extend(analyze_python_file(file_path, location=rel))
+        return
     is_adapter = is_adapter_config_name(low)
     if low in _TEMPLATE_JSON_NAMES or low in _CONFIG_JSON_NAMES or is_adapter:
         try:
@@ -332,10 +339,11 @@ def scan_bundle(
                     key = f"{rel}:{tk}"
                     templates[key] = tb
                     findings.extend(analyze_chat_template(tb, template_key=key))
-            elif is_bundle_file(child):
-                total_size += child.stat().st_size
+            elif is_pickle_artifact(child):
+                fr = inspect_pickle(child, display_location=rel)
+                total_size += fr.file_size
                 scanned_files.append(rel)
-                _scan_single_companion(child, rel, findings, templates, custom_registry=custom_registry)
+                findings.extend(fr.findings)
             elif child.suffix.lower() == ".py":
                 scanned_files.append(rel)
                 findings.append(
@@ -353,6 +361,11 @@ def scan_bundle(
                         remediation="Inspect bundled Python code manually before loading.",
                     )
                 )
+                findings.extend(analyze_python_file(child, location=rel))
+            elif is_bundle_file(child):
+                total_size += child.stat().st_size
+                scanned_files.append(rel)
+                _scan_single_companion(child, rel, findings, templates, custom_registry=custom_registry)
     else:
         raise FileNotFoundError(f"Model path not found: {target}")
 

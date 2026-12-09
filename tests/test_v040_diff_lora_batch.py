@@ -68,8 +68,9 @@ def _build_minimal_gguf(
     return path
 
 
-def test_version_is_040() -> None:
-    assert __version__ == "0.4.0"
+def test_version_is_at_least_040() -> None:
+    major, minor, *_ = (int(x) for x in __version__.split("."))
+    assert (major, minor) >= (0, 4)
 
 
 # --- SBOM Diff (SPDX 3.0.1 + Canonical + Cross-Format + CLI) ---

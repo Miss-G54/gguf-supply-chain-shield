@@ -5,7 +5,7 @@
 [![Code License: MIT](https://img.shields.io/badge/code-MIT-green)](LICENSE)
 [![Data License: CC0-1.0](https://img.shields.io/badge/registry-CC0--1.0-lightgrey)](DATA_LICENSE_CC0.txt)
 
-**Three-layer, zero-telemetry supply-chain and behavioral verification for local AI model weights (`GGUF v2/v3` and `Safetensors`).**
+**Three-layer, zero-telemetry supply-chain and behavioral verification for local AI model weights (`GGUF v2/v3`, `Safetensors`, and legacy `Pickle`/`PyTorch` checkpoints).**
 
 Local LLM weight formats replaced unsafe Python `pickle` deserialization, yet real-world attacks and deceptive-alignment incidents exploit **three distinct layers**:
 1. **Packaging & Static Metadata (`gguf-shield scan`):** Appended EOF binary droppers (`PE`/`ELF`/`Mach-O`/`ZIP`), malicious Jinja2 `tokenizer.chat_template` SSTI/RCE payloads, Unicode Tag smuggling, and publisher typosquatting.
@@ -21,7 +21,8 @@ Local LLM weight formats replaced unsafe Python `pickle` deserialization, yet re
 ### Layer 1 — Zero-Execution Static Scanner (`gguf-shield scan`, `scan-remote`, `inspect`, `verify-repo`)
 - **Zero-Download Remote HTTP `Range` Scanner (`gguf-shield scan-remote`):** Pre-scans remote multi-gigabyte `GGUF` / `Safetensors` weights (`https://...` or `hf://<owner>/<repo>/<file>`) by streaming only header + metadata + trailing 64 KiB EOF windows over `206 Partial Content` requests with DNS/IP SSRF blocking, hop-by-hop redirect validation (no HTTPS->HTTP downgrade), a strict `--max-bytes` cap, and immediate abort if the server ignores `Range` with an oversized `200 OK`.
 - **Zero-Copy GGUF v2/v3 & Safetensors Binary Bounds Inspector:** Streams headers and metadata in milliseconds with minimal RAM; enforces pre-allocation DoS bounds, duplicate metadata key parser-differential detection (`GGUF-META-DUPKEY`, `ST-HEADER-DUPKEY`), `general.alignment` power-of-two checks, `split.no`/`split.count` shard validation, exact `GGML_TYPE` (`0..39`) sizing, `O(n log n)` interval overlap detection, and trailing EOF executable/shell/entropy inspection.
-- **Model Directory, Hugging Face Config & Ollama `Modelfile` Scanner (`gguf-shield scan ./model_dir/`):** Audits `tokenizer_config.json` (string, list of named templates, or dict), `chat_template.json`, standalone `.jinja`/`.j2` files, `config.json` `auto_map` `trust_remote_code` hooks (local `HF-AUTOMAP-001` and cross-repo `HF-AUTOMAP-002`), bundled custom `.py` files (`HF-CUSTOM-PY`), `*.index.json` shard traversal/completeness (`ST-INDEX-TRAVERSAL`/`MISSING`), and Ollama `Modelfile` (`FROM`/`ADAPTER` path escapes and `TEMPLATE`/`SYSTEM` payloads).
+- **Model Directory, Hugging Face Config, `trust_remote_code` Python AST & Ollama `Modelfile` Scanner (`gguf-shield scan ./model_dir/`):** Audits `tokenizer_config.json` (string, list of named templates, or dict), `chat_template.json`, standalone `.jinja`/`.j2` files, `config.json` `auto_map` `trust_remote_code` hooks (local `HF-AUTOMAP-001` and cross-repo `HF-AUTOMAP-002`), bundled and standalone `.py` modules via stdlib Python AST (`HF-CUSTOM-PY`, `PYCODE-EXEC-001`, `PYCODE-DYN-001`, `PYCODE-NET-001`, `PYCODE-EXFIL-001`, resolving import aliases and string folding with zero false positives on clean model definitions), `*.index.json` shard traversal/completeness (`ST-INDEX-TRAVERSAL`/`MISSING`), and Ollama `Modelfile` (`FROM`/`ADAPTER` path escapes and `TEMPLATE`/`SYSTEM` payloads).
+- **Zero-Execution Pickle & PyTorch Archive Scanner (`gguf-shield scan ./pytorch_model.bin`, `.pt`/`.pth`/`.pkl`/`.ckpt`):** Disassembles raw multi-stream pickle bytecode (protocols `0..5`) and ZIP-wrapped PyTorch checkpoints using stdlib `pickletools` + `zipfile` (never unpickling). Emulates the pickle value stack and memo table to defeat `MEMOIZE`/`BINGET` + `STACK_GLOBAL` obfuscation, catching RCE (`PKL-EXEC-001`), network egress (`PKL-NET-001`), `getattr`/`EXT1..4`/dynamic `STACK_GLOBAL` obfuscation (`PKL-OBF-001`), ZIP slip (`PKL-ZIP-SLIP`), ZIP bombs (`PKL-ZIP-BOMB`), malformed/trailing-garbage streams (`PKL-MALFORMED-001`), and legacy unsafe pickle weights (`PKL-LEGACY-001`).
 - **Static Jinja2 `chat_template` AST Analyzer:** Parses templates via `jinja2.Environment(autoescape=False).parse()` (never `render()`/`eval()`) with a bounded pure-static AST constant folder (`+`, `*`, `~`, `%`, `dict`/`list` indexing, ternary `CondExpr`, `|format`, `|join`, `|reverse`, `|first`/`|last`, safe `.replace`/`.join` folding, slicing, tuple unpacking, `{% set x %}...{% endset %}`, `{% with %}`, and branch-scoped `{% set %}`) defeating obfuscated SSTI escapes, NFKC dunder disguises, Unicode Tag smuggling (`U+E0000..U+E007F`), BiDi Trojan Source, Base64 cradles, and conditional prompt-injection logic bombs.
 - **Open Provenance & Typosquatting Registry (`CC0-1.0`):** Checks known malicious IOCs and homoglyph/leetspeak lookalikes (`unsl0th`, `goog1e`, Cyrillic confusables) using NFKC skeleton folding and Damerau-Levenshtein distance. Explicitly scopes `TRUSTED` to **distribution handle authenticity only** (never behavioral safety of weights).
 
@@ -77,7 +78,9 @@ gguf-shield scan ./model.gguf --hash-manifest ./SHA256SUMS
 gguf-shield scan ./model.gguf --verify-repo bartowski/Llama-3.2-1B-Instruct-GGUF --fetch-hf-sha256
 gguf-shield scan ./model.gguf --format sarif -o results.sarif
 gguf-shield scan ./model.safetensors --strict --format json
+gguf-shield scan ./pytorch_model.bin --format sarif -o pickle.sarif
 gguf-shield scan ./hf-model-dir/ --format sarif -o bundle.sarif
+gguf-shield scan ./modeling_custom.py
 gguf-shield scan ./tokenizer_config.json
 gguf-shield scan ./Modelfile
 gguf-shield scan-remote hf://bartowski/Llama-3.2-1B-Instruct-GGUF/Llama-3.2-1B-Instruct-Q4_K_M.gguf
