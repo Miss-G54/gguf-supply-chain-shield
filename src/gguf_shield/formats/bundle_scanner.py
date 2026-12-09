@@ -15,6 +15,7 @@ from gguf_shield.analyzers.remote_code_ast import analyze_python_file
 from gguf_shield.analyzers.template_ast import analyze_chat_template
 from gguf_shield.analyzers.template_rules import scan_text_payloads, scan_unicode_stego
 from gguf_shield.formats.gguf_parser import inspect_gguf
+from gguf_shield.formats.onnx_scanner import inspect_onnx
 from gguf_shield.formats.pickle_scanner import inspect_pickle, is_pickle_artifact
 from gguf_shield.formats.safetensors_parser import inspect_safetensors
 from gguf_shield.models import Finding, FormatReport, ScanReport, Severity
@@ -344,6 +345,15 @@ def scan_bundle(
                 total_size += fr.file_size
                 scanned_files.append(rel)
                 findings.extend(fr.findings)
+            elif low.endswith(".onnx"):
+                fr = inspect_onnx(child, display_location=rel)
+                total_size += fr.file_size
+                tensor_count += fr.tensor_count
+                scanned_files.append(rel)
+                findings.extend(fr.findings)
+                for tk, tb in sorted(fr.chat_templates.items()):
+                    templates[tk] = tb
+                    findings.extend(analyze_chat_template(tb, template_key=tk))
             elif child.suffix.lower() == ".py":
                 scanned_files.append(rel)
                 findings.append(

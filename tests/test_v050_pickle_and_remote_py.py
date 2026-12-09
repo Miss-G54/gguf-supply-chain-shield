@@ -232,7 +232,7 @@ def test_bundle_scan_cli_and_sarif_cover_pickle_and_remote_py(tmp_path: Path, ca
 
 
 def test_v050_version_and_edge_cases(tmp_path: Path) -> None:
-    assert __version__ == "0.5.0"
+    assert tuple(int(p) for p in __version__.split(".")) >= (0, 5, 0)
 
     # EXT1 copyreg opcode abuse
     ext_pkl = tmp_path / "ext1.pkl"

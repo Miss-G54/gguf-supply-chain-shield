@@ -8,6 +8,7 @@ from gguf_shield.analyzers.lora_audit import audit_gguf_adapter
 from gguf_shield.analyzers.template_ast import analyze_chat_template
 from gguf_shield.formats.bundle_scanner import is_bundle_file, scan_bundle
 from gguf_shield.formats.gguf_parser import GGUF_MAGIC, inspect_gguf
+from gguf_shield.formats.onnx_scanner import inspect_onnx, is_onnx_artifact
 from gguf_shield.formats.pickle_scanner import inspect_pickle, is_pickle_artifact
 from gguf_shield.formats.safetensors_parser import inspect_safetensors
 from gguf_shield.models import FormatReport, ScanReport
@@ -27,6 +28,8 @@ def detect_format(path: Path) -> str:
         return "gguf"
     if suffix == ".safetensors":
         return "safetensors"
+    if is_onnx_artifact(path):
+        return "onnx"
     if is_pickle_artifact(path):
         return "pickle"
     # Probe safetensors 8-byte header length + opening '{'
@@ -49,6 +52,8 @@ def inspect_model_file(path: str | Path) -> FormatReport:
         return inspect_gguf(file_path)
     if fmt == "pickle":
         return inspect_pickle(file_path)
+    if fmt == "onnx":
+        return inspect_onnx(file_path)
     return inspect_safetensors(file_path)
 
 
