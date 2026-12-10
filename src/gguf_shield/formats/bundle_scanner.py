@@ -16,6 +16,7 @@ from gguf_shield.analyzers.template_ast import analyze_chat_template
 from gguf_shield.analyzers.template_rules import scan_text_payloads, scan_unicode_stego
 from gguf_shield.formats.gguf_parser import inspect_gguf
 from gguf_shield.formats.keras_scanner import inspect_keras, is_keras_artifact
+from gguf_shield.formats.numpy_scanner import inspect_numpy, is_numpy_artifact
 from gguf_shield.formats.onnx_scanner import inspect_onnx
 from gguf_shield.formats.pickle_scanner import inspect_pickle, is_pickle_artifact
 from gguf_shield.formats.safetensors_parser import inspect_safetensors
@@ -344,6 +345,12 @@ def scan_bundle(
             elif is_keras_artifact(child):
                 fr = inspect_keras(child)
                 total_size += fr.file_size
+                scanned_files.append(rel)
+                findings.extend(fr.findings)
+            elif is_numpy_artifact(child):
+                fr = inspect_numpy(child, display_location=rel)
+                total_size += fr.file_size
+                tensor_count += fr.tensor_count
                 scanned_files.append(rel)
                 findings.extend(fr.findings)
             elif is_pickle_artifact(child):
