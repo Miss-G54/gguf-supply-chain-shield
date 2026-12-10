@@ -8,6 +8,7 @@ from gguf_shield.analyzers.lora_audit import audit_gguf_adapter
 from gguf_shield.analyzers.template_ast import analyze_chat_template
 from gguf_shield.formats.bundle_scanner import is_bundle_file, scan_bundle
 from gguf_shield.formats.gguf_parser import GGUF_MAGIC, inspect_gguf
+from gguf_shield.formats.keras_scanner import inspect_keras, is_keras_artifact
 from gguf_shield.formats.onnx_scanner import inspect_onnx, is_onnx_artifact
 from gguf_shield.formats.pickle_scanner import inspect_pickle, is_pickle_artifact
 from gguf_shield.formats.safetensors_parser import inspect_safetensors
@@ -28,6 +29,8 @@ def detect_format(path: Path) -> str:
         return "gguf"
     if suffix == ".safetensors":
         return "safetensors"
+    if is_keras_artifact(path):
+        return "keras"
     if is_onnx_artifact(path):
         return "onnx"
     if is_pickle_artifact(path):
@@ -52,6 +55,8 @@ def inspect_model_file(path: str | Path) -> FormatReport:
         return inspect_gguf(file_path)
     if fmt == "pickle":
         return inspect_pickle(file_path)
+    if fmt == "keras":
+        return inspect_keras(file_path)
     if fmt == "onnx":
         return inspect_onnx(file_path)
     return inspect_safetensors(file_path)

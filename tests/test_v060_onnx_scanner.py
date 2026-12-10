@@ -234,4 +234,4 @@ def test_onnx_bundle_directory_and_cli_json_integration(tmp_path: Path, capsys) 
     assert rc == 1  # CRITICAL finding -> fail exit code
     payload = json.loads(capsys.readouterr().out)
     assert payload["format"]["file_format"] == "onnx"
-    assert __version__ == "0.6.0"
+    assert tuple(int(p) for p in __version__.split(".")[:3]) >= (0, 7, 0)
