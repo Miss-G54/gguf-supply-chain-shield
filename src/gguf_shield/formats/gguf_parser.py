@@ -7,6 +7,7 @@ from typing import Any, BinaryIO
 from gguf_shield.formats.binary_utils import (
     EXECUTABLE_MAGICS,
     align_up,
+    inspect_slack_gap,
     inspect_trailing_eof,
 )
 from gguf_shield.formats.gguf_types import (
@@ -260,6 +261,16 @@ def inspect_gguf_stream(fh: BinaryIO, file_size: int, *, label: str = "<stream>"
 
         header_end = reader.pos
         tensor_data_start = align_up(header_end, alignment) if tensor_count > 0 else header_end
+        if tensor_count > 0 and header_end < tensor_data_start <= file_size:
+            findings.extend(
+                inspect_slack_gap(
+                    fh,
+                    header_end,
+                    tensor_data_start - header_end,
+                    region="pre_tensor_alignment",
+                    rule_prefix="GGUF",
+                )
+            )
         if tensor_count > 0 and tensor_data_start > file_size:
             findings.append(
                 Finding(
@@ -331,7 +342,10 @@ def inspect_gguf_stream(fh: BinaryIO, file_size: int, *, label: str = "<stream>"
 
         intervals.sort(key=lambda item: (item[0], item[1]))
         overlap_reported = 0
+        slack_gaps: list[tuple[int, int]] = []
         if intervals:
+            if intervals[0][0] >= alignment and tensor_data_start + intervals[0][0] <= file_size:
+                slack_gaps.append((tensor_data_start, intervals[0][0]))
             max_start, max_end, max_name = intervals[0]
             for cur_start, cur_end, cur_name in intervals[1:]:
                 if cur_start < max_end:
@@ -350,8 +364,22 @@ def inspect_gguf_stream(fh: BinaryIO, file_size: int, *, label: str = "<stream>"
                                 location=f"tensor:{cur_name}",
                             )
                         )
+                elif cur_start - max_end >= alignment and tensor_data_start + cur_start <= file_size:
+                    slack_gaps.append((tensor_data_start + max_end, cur_start - max_end))
                 if cur_end > max_end:
                     max_start, max_end, max_name = cur_start, cur_end, cur_name
+
+        if all_sizes_known and slack_gaps:
+            for gap_off, gap_len in sorted(slack_gaps, key=lambda g: g[1], reverse=True)[:16]:
+                findings.extend(
+                    inspect_slack_gap(
+                        fh,
+                        gap_off,
+                        gap_len,
+                        region="inter_tensor_gap",
+                        rule_prefix="GGUF",
+                    )
+                )
 
         declared_data_end = tensor_data_start + max_rel_end
         trailing_bytes = max(0, file_size - declared_data_end)

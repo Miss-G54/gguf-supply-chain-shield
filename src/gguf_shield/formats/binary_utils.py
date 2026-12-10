@@ -63,6 +63,126 @@ def shannon_entropy(data: bytes) -> float:
     return entropy
 
 
+def _match_exec_or_payload(
+    sample: bytes,
+    offset: int,
+    total_len: int,
+    *,
+    rule_prefix: str,
+    tag: str,
+    category: str,
+    region_desc: str,
+    extra_meta: dict[str, int | str],
+) -> list[Finding]:
+    """Scan a binary byte window for executable magics or suspicious command strings."""
+    findings: list[Finding] = []
+    stripped = sample.lstrip(b"\x00\r\n\t ")
+    for magic, label, severity in EXECUTABLE_MAGICS:
+        if stripped.startswith(magic) or (len(magic) >= 4 and magic in sample[:4096]):
+            findings.append(
+                Finding(
+                    rule_id=f"{rule_prefix}-{tag}-EXEC",
+                    severity=severity,
+                    category=category,
+                    title=f"Executable/archive payload in {region_desc} ({label})",
+                    message=(
+                        f"Detected {total_len} bytes in {region_desc} at offset "
+                        f"0x{offset:x}; content matches {label}."
+                    ),
+                    location=f"offset:0x{offset:x}",
+                    evidence=f"bytes={total_len}, magic={magic!r}",
+                    remediation=(
+                        "Quarantine this model file immediately. Legitimate model weights do not "
+                        "embed executables or archives inside EOF or padding regions."
+                    ),
+                    metadata={**extra_meta, "signature": label},
+                )
+            )
+            break
+
+    for pat, label in SUSPICIOUS_TAIL_PATTERNS:
+        m = pat.search(sample)
+        if m:
+            snippet = m.group(0)[:80].decode("latin-1", errors="replace")
+            findings.append(
+                Finding(
+                    rule_id=f"{rule_prefix}-{tag}-PAYLOAD",
+                    severity=Severity.CRITICAL,
+                    category=category,
+                    title=f"Suspicious command/payload string in {region_desc} ({label})",
+                    message=(
+                        f"Found {label} inside {total_len} bytes in {region_desc} "
+                        f"(offset 0x{offset:x})."
+                    ),
+                    location=f"offset:0x{offset:x}",
+                    evidence=snippet,
+                    remediation="Do not load this file; inspect or discard the hidden binary payload.",
+                    metadata=dict(extra_meta),
+                )
+            )
+            break
+    return findings
+
+
+def inspect_slack_gap(
+    fh: BinaryIO,
+    start_offset: int,
+    byte_length: int,
+    *,
+    region: str,
+    rule_prefix: str,
+) -> list[Finding]:
+    """Inspect internal GGUF alignment/inter-tensor padding without reading tensor weights."""
+    if byte_length <= 0 or start_offset < 0:
+        return []
+    sample_len = min(byte_length, MAX_TAIL_SAMPLE_BYTES)
+    fh.seek(start_offset)
+    sample = fh.read(sample_len)
+    if not sample or all(b == 0 for b in sample):
+        return []
+
+    nonzero = len(sample) - sample.count(0)
+    ent = shannon_entropy(sample)
+    extra_meta: dict[str, int | str] = {
+        "region": region,
+        "start_offset": start_offset,
+        "byte_length": byte_length,
+        "nonzero_bytes": nonzero,
+        "entropy": round(ent, 3),
+    }
+    matched = _match_exec_or_payload(
+        sample,
+        start_offset,
+        byte_length,
+        rule_prefix=rule_prefix,
+        tag="SLACK",
+        category="binary_slack",
+        region_desc=f"GGUF {region} slack",
+        extra_meta=extra_meta,
+    )
+    if matched:
+        return matched
+
+    stripped = sample.lstrip(b"\x00\r\n\t ")
+    sev = Severity.HIGH if (nonzero >= 64 or ent >= 5.5) else Severity.MEDIUM
+    return [
+        Finding(
+            rule_id=f"{rule_prefix}-SLACK-NONZERO",
+            severity=sev,
+            category="binary_slack",
+            title=f"Unexpected non-zero data hidden in GGUF {region} slack",
+            message=(
+                f"Found {nonzero}/{byte_length} non-zero bytes in GGUF {region} slack at offset "
+                f"0x{start_offset:x} (Shannon entropy={ent:.2f} bits/byte)."
+            ),
+            location=f"offset:0x{start_offset:x}",
+            evidence=f"region={region}, bytes={byte_length}, nonzero={nonzero}, entropy={ent:.2f}, preview={stripped[:24]!r}",
+            remediation="Verify file provenance; GGUF alignment/gap padding must be zero-filled.",
+            metadata=extra_meta,
+        )
+    ]
+
+
 def inspect_trailing_eof(
     fh: BinaryIO,
     declared_eof: int,
@@ -83,102 +203,63 @@ def inspect_trailing_eof(
     if trailing <= alignment_slack and all(b == 0 for b in sample):
         return []
 
-    findings: list[Finding] = []
+    matched = _match_exec_or_payload(
+        sample,
+        declared_eof,
+        trailing,
+        rule_prefix=rule_prefix,
+        tag="EOF",
+        category="binary_eof",
+        region_desc="declared tensor EOF tail",
+        extra_meta={"declared_eof": declared_eof, "trailing_bytes": trailing},
+    )
+    if matched:
+        return matched
+
+    if all(b == 0 for b in sample):
+        # Large zero padding past slack is unusual but low severity unless huge.
+        if trailing > max(alignment_slack * 4, 4096):
+            return [
+                Finding(
+                    rule_id=f"{rule_prefix}-EOF-ZEROPAD",
+                    severity=Severity.LOW,
+                    category="binary_eof",
+                    title="Excessive zero-padding after declared tensor EOF",
+                    message=(
+                        f"File has {trailing} trailing bytes (first {sample_len} bytes are zero) "
+                        f"past declared EOF at 0x{declared_eof:x}."
+                    ),
+                    location=f"offset:0x{declared_eof:x}",
+                    evidence=f"trailing_bytes={trailing}",
+                )
+            ]
+        return []
+
+    ent = shannon_entropy(sample)
     stripped = sample.lstrip(b"\x00\r\n\t ")
-    matched_magic = False
-
-    for magic, label, severity in EXECUTABLE_MAGICS:
-        if stripped.startswith(magic) or (len(magic) >= 4 and magic in sample[:4096]):
-            matched_magic = True
-            findings.append(
-                Finding(
-                    rule_id=f"{rule_prefix}-EOF-EXEC",
-                    severity=severity,
-                    category="binary_eof",
-                    title=f"Executable/archive payload appended past declared EOF ({label})",
-                    message=(
-                        f"Detected {trailing} trailing bytes after declared tensor EOF at offset "
-                        f"0x{declared_eof:x}; tail matches {label}."
-                    ),
-                    location=f"offset:0x{declared_eof:x}",
-                    evidence=f"trailing_bytes={trailing}, magic={magic!r}",
-                    remediation=(
-                        "Quarantine this model file immediately. Legitimate model weights do not "
-                        "append executables or archives after declared tensor data."
-                    ),
-                    metadata={"declared_eof": declared_eof, "trailing_bytes": trailing, "signature": label},
-                )
-            )
-            break
-
-    for pat, label in SUSPICIOUS_TAIL_PATTERNS:
-        m = pat.search(sample)
-        if m:
-            matched_magic = True
-            snippet = m.group(0)[:80].decode("latin-1", errors="replace")
-            findings.append(
-                Finding(
-                    rule_id=f"{rule_prefix}-EOF-PAYLOAD",
-                    severity=Severity.CRITICAL,
-                    category="binary_eof",
-                    title=f"Suspicious command/payload string past declared EOF ({label})",
-                    message=(
-                        f"Found {label} inside {trailing} trailing bytes past declared EOF "
-                        f"(offset 0x{declared_eof:x})."
-                    ),
-                    location=f"offset:0x{declared_eof:x}",
-                    evidence=snippet,
-                    remediation="Do not load this file; inspect or discard the trailing EOF blob.",
-                    metadata={"declared_eof": declared_eof, "trailing_bytes": trailing},
-                )
-            )
-            break
-
-    if not matched_magic:
-        if all(b == 0 for b in sample):
-            # Large zero padding past slack is unusual but low severity unless huge.
-            if trailing > max(alignment_slack * 4, 4096):
-                findings.append(
-                    Finding(
-                        rule_id=f"{rule_prefix}-EOF-ZEROPAD",
-                        severity=Severity.LOW,
-                        category="binary_eof",
-                        title="Excessive zero-padding after declared tensor EOF",
-                        message=(
-                            f"File has {trailing} trailing bytes (first {sample_len} bytes are zero) "
-                            f"past declared EOF at 0x{declared_eof:x}."
-                        ),
-                        location=f"offset:0x{declared_eof:x}",
-                        evidence=f"trailing_bytes={trailing}",
-                    )
-                )
-        else:
-            ent = shannon_entropy(sample)
-            sev = Severity.HIGH if (trailing >= 64 or ent >= 5.5) else Severity.MEDIUM
-            findings.append(
-                Finding(
-                    rule_id=f"{rule_prefix}-EOF-TRAILING",
-                    severity=sev,
-                    category="binary_eof",
-                    title="Unexpected non-zero data appended past declared tensor EOF",
-                    message=(
-                        f"Found {trailing} non-zero trailing bytes after declared EOF at offset "
-                        f"0x{declared_eof:x} (Shannon entropy={ent:.2f} bits/byte)."
-                    ),
-                    location=f"offset:0x{declared_eof:x}",
-                    evidence=f"trailing_bytes={trailing}, entropy={ent:.2f}, preview={stripped[:24]!r}",
-                    remediation=(
-                        "Verify file provenance and SHA-256 against the upstream publisher before loading."
-                    ),
-                    metadata={
-                        "declared_eof": declared_eof,
-                        "trailing_bytes": trailing,
-                        "entropy": round(ent, 3),
-                    },
-                )
-            )
-
-    return findings
+    sev = Severity.HIGH if (trailing >= 64 or ent >= 5.5) else Severity.MEDIUM
+    return [
+        Finding(
+            rule_id=f"{rule_prefix}-EOF-TRAILING",
+            severity=sev,
+            category="binary_eof",
+            title="Unexpected non-zero data appended past declared tensor EOF",
+            message=(
+                f"Found {trailing} non-zero trailing bytes after declared EOF at offset "
+                f"0x{declared_eof:x} (Shannon entropy={ent:.2f} bits/byte)."
+            ),
+            location=f"offset:0x{declared_eof:x}",
+            evidence=f"trailing_bytes={trailing}, entropy={ent:.2f}, preview={stripped[:24]!r}",
+            remediation=(
+                "Verify file provenance and SHA-256 against the upstream publisher before loading."
+            ),
+            metadata={
+                "declared_eof": declared_eof,
+                "trailing_bytes": trailing,
+                "entropy": round(ent, 3),
+            },
+        )
+    ]
 
 
 def compute_file_sha256(path: Path, fast_hash: bool = False) -> tuple[str, str]:
