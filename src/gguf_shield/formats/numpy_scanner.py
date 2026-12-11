@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import ast
+import re
+import stat
 import struct
 import zipfile
 from pathlib import Path
@@ -18,13 +20,25 @@ from gguf_shield.models import Finding, FormatReport, Severity
 
 _NPY_MAGIC = b"\x93NUMPY"
 _MAX_NPY_HEADER_BYTES = 65536
+_OBJ_DESCR_RE = re.compile(r"^[|<>!=]*O\d*$")
+_PICKLE_PREFIXES = (b"\x80\x02", b"\x80\x03", b"\x80\x04", b"\x80\x05")
+_PICKLE_EXTS = (".pkl", ".pickle", ".pt", ".pth", ".bin")
 
 
 def _descr_uses_object(descr: Any) -> bool:
     if isinstance(descr, str):
-        stripped = descr.strip()
-        return stripped == "O" or stripped.endswith("O")
-    if isinstance(descr, (list, tuple)):
+        return bool(_OBJ_DESCR_RE.fullmatch(descr.strip()))
+    if isinstance(descr, list):
+        return any(
+            _descr_uses_object(item[1]) if isinstance(item, (list, tuple)) and len(item) >= 2 else _descr_uses_object(item)
+            for item in descr
+        )
+    if isinstance(descr, tuple):
+        if len(descr) >= 2 and isinstance(descr[0], str):
+            second = descr[1]
+            if isinstance(second, (list, tuple)) and second and all(isinstance(x, int) for x in second):
+                return _descr_uses_object(descr[0])
+            return _descr_uses_object(second)
         return any(_descr_uses_object(item) for item in descr)
     return False
 
@@ -179,6 +193,19 @@ def inspect_numpy(path: str | Path, *, display_location: str | None = None) -> F
                                 evidence=info.filename[:120],
                             )
                         )
+                    if stat.S_ISLNK((info.external_attr >> 16) & 0xFFFF):
+                        findings.append(
+                            Finding(
+                                rule_id="NPY-ZIP-SLIP",
+                                severity=Severity.CRITICAL,
+                                category="binary_structure",
+                                title="Symbolic link entry inside .npz archive",
+                                message=f"ZIP member `{info.filename}` is a POSIX symlink.",
+                                location=f"{loc_label}:{info.filename}",
+                                evidence=f"mode={oct(info.external_attr >> 16)}",
+                            )
+                        )
+                        continue
                     ratio = (info.file_size / info.compress_size) if info.compress_size > 0 else 0.0
                     if info.file_size > _MAX_PKL_MEMBER_BYTES or (
                         info.file_size > 1_048_576 and ratio > _MAX_ZIP_RATIO
@@ -195,11 +222,38 @@ def inspect_numpy(path: str | Path, *, display_location: str | None = None) -> F
                             )
                         )
                         continue
-                    if not info.filename.lower().endswith(".npy"):
+                    if info.is_dir():
+                        continue
+                    lower_name = info.filename.lower()
+                    raw = zf.read(info)
+                    if not lower_name.endswith(".npy"):
+                        findings.append(
+                            Finding(
+                                rule_id="NPY-ZIP-UNEXPECTED-001",
+                                severity=Severity.MEDIUM,
+                                category="supply_chain_format",
+                                title="Unexpected non-.npy member inside .npz archive",
+                                message=f"Member `{info.filename}` is not a standard `.npy` array entry.",
+                                location=f"{loc_label}:{info.filename}",
+                                evidence=info.filename[:120],
+                            )
+                        )
+                        if raw.startswith(_NPY_MAGIC):
+                            entries_meta.append(info.filename)
+                            tensor_count += 1
+                            _, sub_f, sub_imp = _inspect_npy_bytes(raw, f"{loc_label}:{info.filename}")
+                            findings.extend(sub_f)
+                            imported_all.extend(sub_imp)
+                        elif lower_name.endswith(_PICKLE_EXTS) or raw.startswith(_PICKLE_PREFIXES):
+                            sub_f, sub_imp, _, _ = _scan_pickle_bytes(
+                                raw[:_MAX_PKL_MEMBER_BYTES],
+                                f"{loc_label}:{info.filename}",
+                            )
+                            findings.extend(sub_f)
+                            imported_all.extend(sub_imp)
                         continue
                     entries_meta.append(info.filename)
                     tensor_count += 1
-                    raw = zf.read(info)
                     _, sub_f, sub_imp = _inspect_npy_bytes(raw, f"{loc_label}:{info.filename}")
                     findings.extend(sub_f)
                     imported_all.extend(sub_imp)
