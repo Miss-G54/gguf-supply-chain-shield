@@ -25,6 +25,7 @@ DEFAULT_MAX_BYTES = 32 * 1024 * 1024  # 32 MiB strict download cap (handles 262K
 DEFAULT_MAX_CACHED_CHUNKS = 128
 MAX_REDIRECT_HOPS = 5
 _CONTENT_RANGE_RE = re.compile(r"^bytes\s+(\d+)-(\d+)/(\d+|\*)$", re.IGNORECASE)
+_HF_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _USER_AGENT = f"gguf-supply-chain-shield/{__version__} (range-header-scanner)"
 
 
@@ -57,6 +58,15 @@ def resolve_remote_target(
                 f"Invalid hf:// URI {spec!r}; expected hf://<owner>/<repo>/<path/to/file.gguf>"
             )
         owner, repo, rel_path = parts
+        if (
+            not _HF_SLUG_RE.match(owner)
+            or owner in (".", "..")
+            or not _HF_SLUG_RE.match(repo)
+            or repo in (".", "..")
+            or any(c in rel_path for c in ("?", "#", "\\"))
+            or any(seg in ("", ".", "..") for seg in rel_path.split("/"))
+        ):
+            raise RemoteRangeError(f"Unsafe or malformed hf:// target path in {spec!r}.")
         base = hf_api_base.rstrip("/")
         rev_q = urllib.parse.quote(hf_revision, safe="")
         path_q = urllib.parse.quote(rel_path, safe="/")
@@ -71,18 +81,27 @@ def resolve_remote_target(
     return cleaned, inferred_repo
 
 
-def _is_forbidden_ip(ip_str: str) -> bool:
-    addr = ipaddress.ip_address(ip_str.split("%", 1)[0])
-    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-        addr = addr.ipv4_mapped
+def _is_forbidden_ip_obj(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None and _is_forbidden_ip_obj(addr.ipv4_mapped):
+            return True
+        if addr.sixtofour is not None and _is_forbidden_ip_obj(addr.sixtofour):
+            return True
+        if addr.teredo is not None and any(_is_forbidden_ip_obj(a) for a in addr.teredo):
+            return True
     return bool(
-        addr.is_private
+        not addr.is_global
+        or addr.is_private
         or addr.is_loopback
         or addr.is_link_local
         or addr.is_multicast
         or addr.is_reserved
         or addr.is_unspecified
     )
+
+
+def _is_forbidden_ip(ip_str: str) -> bool:
+    return _is_forbidden_ip_obj(ipaddress.ip_address(ip_str.split("%", 1)[0]))
 
 
 def validate_remote_url(
@@ -110,8 +129,12 @@ def validate_remote_url(
         raise RemoteRangeError("Embedded URL credentials are not permitted for remote scanning.")
 
     if not allow_private_hosts:
-        if host.lower() in ("localhost", "localhost.localdomain") or host.lower().endswith(".local"):
-            raise RemoteRangeError(f"Blocked loopback/local hostname {host!r} (SSRF guard).")
+        host_norm = host.lower().rstrip(".")
+        if (
+            host_norm in ("localhost", "localhost.localdomain", "metadata.goog")
+            or host_norm.endswith((".local", ".internal", ".localhost"))
+        ):
+            raise RemoteRangeError(f"Blocked loopback/local or internal hostname {host!r} (SSRF guard).")
         try:
             if _is_forbidden_ip(host):
                 raise RemoteRangeError(f"Blocked private/loopback IP address {host!r} (SSRF guard).")
@@ -234,7 +257,7 @@ class HTTPRangeReader(io.RawIOBase):
                     if not m or m.group(3) == "*":
                         raise RemoteRangeError(f"Missing or invalid Content-Range header: {cr!r}")
                     r_start, r_end, r_total = int(m.group(1)), int(m.group(2)), int(m.group(3))
-                    if r_start != start or r_end < r_start:
+                    if r_start != start or r_end < r_start or r_end >= r_total:
                         raise RemoteRangeError(f"Unexpected Content-Range {cr!r} for start={start}")
                     expected = r_end - r_start + 1
                     if self.bytes_fetched + expected > self._max_bytes:
@@ -244,6 +267,10 @@ class HTTPRangeReader(io.RawIOBase):
                     data = resp.read(expected + 1)
                     if len(data) > expected:
                         data = data[:expected]
+                    if len(data) != expected:
+                        raise RemoteRangeError(
+                            f"Truncated HTTP 206 body: expected {expected} bytes, got {len(data)}."
+                        )
                     self.bytes_fetched += len(data)
                     return data, r_total
 
@@ -262,6 +289,10 @@ class HTTPRangeReader(io.RawIOBase):
                             f"Server ignored Range header (HTTP 200 OK) and response exceeds max_bytes={self._max_bytes}."
                         )
                     self.bytes_fetched += len(data)
+                    for idx, off in enumerate(range(0, len(data), self._chunk_bytes)):
+                        if idx >= DEFAULT_MAX_CACHED_CHUNKS:
+                            break
+                        self._put_cache(idx, data[off : off + self._chunk_bytes])
                     slice_data = data[start : end + 1]
                     return slice_data, len(data)
 
@@ -364,12 +395,17 @@ def scan_remote_model(
         allow_private_hosts=allow_private_hosts,
         allow_insecure_http=allow_insecure_http,
     )
-    head = reader.read(9)
+    head = reader.read(64)
     reader.seek(0)
-    path_lower = urllib.parse.urlparse(url).path.lower()
-    if head[:4] == GGUF_MAGIC or path_lower.endswith(".gguf"):
+    path_lower = urllib.parse.urlparse(reader.final_url).path.lower()
+    orig_path_lower = urllib.parse.urlparse(url).path.lower()
+    if head[:4] == GGUF_MAGIC or path_lower.endswith(".gguf") or orig_path_lower.endswith(".gguf"):
         fmt_report = inspect_gguf_stream(reader, reader.total_size, label=target)
-    elif path_lower.endswith(".safetensors") or (len(head) == 9 and head[8:9] == b"{"):
+    elif (
+        path_lower.endswith(".safetensors")
+        or orig_path_lower.endswith(".safetensors")
+        or (len(head) >= 9 and head[8:].lstrip().startswith(b"{"))
+    ):
         fmt_report = inspect_safetensors_stream(reader, reader.total_size, label=target)
     else:
         raise ValueError(f"Unrecognized remote model header for {target!r} (magic={head[:4]!r}).")
