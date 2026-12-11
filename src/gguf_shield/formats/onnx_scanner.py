@@ -121,6 +121,7 @@ class _OnnxWalker:
         dims: list[int] = []
         dtype_id = 0
         ext_kv: list[tuple[str, str]] = []
+        str_payloads: list[str] = []
         data_loc = 0
         while fh.tell() < end_offset:
             tag = _read_varint(fh, end_offset)
@@ -133,6 +134,8 @@ class _OnnxWalker:
                     dims.append(_read_varint(fh, p_end))
             elif fn == 2 and wt == 0:
                 dtype_id = _read_varint(fh, end_offset)
+            elif fn == 6 and wt == 2:
+                str_payloads.append(_read_bounded_str(fh, end_offset, max_bytes=16384))
             elif fn == 8 and wt == 2:
                 name = _read_bounded_str(fh, end_offset, max_bytes=4096)
             elif fn == 13 and wt == 2:
@@ -143,6 +146,9 @@ class _OnnxWalker:
             else:
                 # raw_data (9), float_data (4), int32_data (5), etc. skipped via seek
                 _skip_field(fh, wt, end_offset)
+
+        for idx, text_val in enumerate(str_payloads):
+            self._scan_text(text_val, f"{self.display_path}:tensor:{name}:string_data[{idx}]")
 
         self.tensor_count += 1
         dtype_name = _ONNX_DTYPES.get(dtype_id, f"ONNX_{dtype_id}")
@@ -159,7 +165,7 @@ class _OnnxWalker:
             )
         if data_loc == 1 or ext_kv:
             for k, v in ext_kv:
-                if k == "location":
+                if k.strip().lower() == "location":
                     reason = _is_unsafe_external_location(v)
                     if reason:
                         self.findings.append(
@@ -178,18 +184,73 @@ class _OnnxWalker:
                             )
                         )
 
-    def _parse_attr(self, fh: BinaryIO, end_offset: int, depth: int) -> None:
+    def _parse_attr(
+        self,
+        fh: BinaryIO,
+        end_offset: int,
+        depth: int,
+        graph_name: str = "main_graph",
+        node_label: str = "node",
+    ) -> None:
+        attr_name, doc_str, attr_type = "", "", 0
+        s_vals: list[str] = []
         while fh.tell() < end_offset:
             tag = _read_varint(fh, end_offset)
             fn, wt = tag >> 3, tag & 7
-            if fn in (7, 8) and wt == 2:
+            if fn == 1 and wt == 2:
+                attr_name = _read_bounded_str(fh, end_offset, max_bytes=4096)
+            elif fn == 4 and wt == 2:
+                s_vals.append(_read_bounded_str(fh, end_offset, max_bytes=16384))
+            elif fn == 5 and wt == 2:
+                _, t_end = _read_length(fh, end_offset)
+                self._parse_tensor(fh, t_end, graph_name)
+            elif fn in (6, 11) and wt == 2:
                 _, g_end = _read_length(fh, end_offset)
                 if depth < _MAX_SUBGRAPH_DEPTH:
                     self._parse_graph(fh, g_end, depth + 1)
                 else:
                     fh.seek(g_end - fh.tell(), os.SEEK_CUR)
+            elif fn in (7, 8) and wt == 2 and attr_type not in (6, 7):
+                _, g_end = _read_length(fh, end_offset)
+                if depth < _MAX_SUBGRAPH_DEPTH:
+                    self._parse_graph(fh, g_end, depth + 1)
+                else:
+                    fh.seek(g_end - fh.tell(), os.SEEK_CUR)
+            elif fn == 9 and wt == 2 and attr_type in (0, 8):
+                s_vals.append(_read_bounded_str(fh, end_offset, max_bytes=16384))
+            elif fn == 10 and wt == 2 and attr_type in (0, 9):
+                _, t_end = _read_length(fh, end_offset)
+                self._parse_tensor(fh, t_end, graph_name)
+            elif fn == 13 and wt == 2:
+                doc_str = _read_bounded_str(fh, end_offset)
+            elif fn == 20 and wt == 0:
+                attr_type = _read_varint(fh, end_offset)
             else:
                 _skip_field(fh, wt, end_offset)
+
+        is_tpl = "template" in attr_name.lower() or "jinja" in attr_name.lower()
+        attr_loc = f"{self.display_path}:node:{node_label}:attr:{attr_name or 'attr'}"
+        for text_val in s_vals:
+            self._scan_text(text_val, attr_loc, check_template_hint=is_tpl)
+        if doc_str:
+            self._scan_text(doc_str, f"{attr_loc}.doc_string")
+
+    def _parse_function(self, fh: BinaryIO, end_offset: int) -> None:
+        fn_name, doc_str = "", ""
+        while fh.tell() < end_offset:
+            tag = _read_varint(fh, end_offset)
+            fn, wt = tag >> 3, tag & 7
+            if fn == 1 and wt == 2:
+                fn_name = _read_bounded_str(fh, end_offset, max_bytes=4096)
+            elif fn == 7 and wt == 2:
+                _, n_end = _read_length(fh, end_offset)
+                self._parse_node(fh, n_end, f"fn:{fn_name or 'function'}", depth=0)
+            elif fn == 8 and wt == 2:
+                doc_str = _read_bounded_str(fh, end_offset)
+            else:
+                _skip_field(fh, wt, end_offset)
+        if doc_str:
+            self._scan_text(doc_str, f"{self.display_path}:function:{fn_name or 'function'}.doc_string")
 
     def _parse_node(self, fh: BinaryIO, end_offset: int, graph_name: str, depth: int) -> None:
         node_name, op_type, domain, doc_str = "", "", "", ""
@@ -206,7 +267,7 @@ class _OnnxWalker:
                 domain = _read_bounded_str(fh, end_offset, max_bytes=4096)
             elif fn == 5 and wt == 2:
                 _, a_end = _read_length(fh, end_offset)
-                self._parse_attr(fh, a_end, depth)
+                self._parse_attr(fh, a_end, depth, graph_name, node_name or op_type or "node")
             else:
                 _skip_field(fh, wt, end_offset)
 
@@ -308,6 +369,9 @@ class _OnnxWalker:
                     self.metadata_props[k] = v[:4096]
                     is_tpl = "template" in k.lower() or "jinja" in k.lower()
                     self._scan_text(v, f"{self.display_path}:meta:{k}", check_template_hint=is_tpl)
+            elif fn == 20 and wt == 2:
+                _, f_end = _read_length(fh, file_size)
+                self._parse_function(fh, f_end)
             else:
                 _skip_field(fh, wt, file_size)
 
