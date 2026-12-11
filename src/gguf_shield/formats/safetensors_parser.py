@@ -6,12 +6,13 @@ import struct
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from gguf_shield.formats.binary_utils import inspect_trailing_eof
+from gguf_shield.formats.binary_utils import inspect_slack_gap, inspect_trailing_eof
 from gguf_shield.models import Finding, FormatReport, Severity, TensorInfo
 
 MAX_SAFETENSORS_HEADER_BYTES = 100 * 1024 * 1024  # 100 MiB per Hugging Face spec
 MAX_SAFETENSORS_DIMS = 32
 MAX_SAFETENSORS_EXPECTED_BYTES = 1 << 64
+MAX_GAP_INSPECTIONS = 16
 
 SAFETENSORS_DTYPE_BITS: dict[str, int] = {
     "BOOL": 8,
@@ -19,6 +20,9 @@ SAFETENSORS_DTYPE_BITS: dict[str, int] = {
     "I8": 8,
     "F8_E5M2": 8,
     "F8_E4M3": 8,
+    "F8_E8M0": 8,
+    "F6_E3M2": 6,
+    "F6_E2M3": 6,
     "I16": 16,
     "U16": 16,
     "F16": 16,
@@ -29,6 +33,7 @@ SAFETENSORS_DTYPE_BITS: dict[str, int] = {
     "I64": 64,
     "U64": 64,
     "F64": 64,
+    "C64": 64,
     "F4": 4,
 }
 
@@ -63,6 +68,10 @@ def _format_shape_summary(shape: tuple[int, ...]) -> str:
     return "[" + ", ".join(parts) + "]"
 
 
+def _reject_json_constant(token: str) -> Any:
+    raise SafetensorsFormatError(f"Non-standard JSON constant {token!r} in safetensors header")
+
+
 def _parse_header_detecting_duplicates(header_text: str) -> tuple[Any, list[str]]:
     """Parse safetensors JSON header while recording any duplicate keys (parser-differential guard)."""
     duplicates: list[str] = []
@@ -77,7 +86,10 @@ def _parse_header_detecting_duplicates(header_text: str) -> tuple[Any, list[str]
             obj[k] = v
         return obj
 
-    return json.loads(header_text, object_pairs_hook=_hook), duplicates
+    return (
+        json.loads(header_text, object_pairs_hook=_hook, parse_constant=_reject_json_constant),
+        duplicates,
+    )
 
 
 def inspect_safetensors(path: str | Path) -> FormatReport:
@@ -285,7 +297,20 @@ def inspect_safetensors_stream(
 
         intervals.sort(key=lambda item: (item[0], item[1]))
         overlaps = 0
+        gaps_checked = 0
         if intervals:
+            if intervals[0][0] > 0 and tensor_data_start < file_size:
+                front_len = min(intervals[0][0], file_size - tensor_data_start)
+                gaps_checked += 1
+                findings.extend(
+                    inspect_slack_gap(
+                        fh,
+                        tensor_data_start,
+                        front_len,
+                        region=f"front_gap_before:{intervals[0][2]}",
+                        rule_prefix="ST",
+                    )
+                )
             max_start, max_end, max_name = intervals[0]
             for c_start, c_end, c_name in intervals[1:]:
                 if c_start < max_end:
@@ -302,6 +327,20 @@ def inspect_safetensors_stream(
                                     f"{max_name!r} ([0x{max_start:x}, 0x{max_end:x}))."
                                 ),
                                 location=f"tensor:{c_name}",
+                            )
+                        )
+                elif c_start > max_end and gaps_checked < MAX_GAP_INSPECTIONS:
+                    gap_abs = tensor_data_start + max_end
+                    if gap_abs < file_size:
+                        gap_len = min(c_start - max_end, file_size - gap_abs)
+                        gaps_checked += 1
+                        findings.extend(
+                            inspect_slack_gap(
+                                fh,
+                                gap_abs,
+                                gap_len,
+                                region=f"gap_{max_name}_to_{c_name}",
+                                rule_prefix="ST",
                             )
                         )
                 if c_end > max_end:
