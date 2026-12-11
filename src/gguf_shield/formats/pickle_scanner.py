@@ -29,26 +29,36 @@ _EXEC_EXACT = frozenset({
     "builtins.eval", "builtins.exec", "builtins.compile", "builtins.__import__",
     "__builtin__.eval", "__builtin__.exec", "__builtin__.compile", "__builtin__.__import__",
     "importlib.import_module", "pty.spawn", "shutil.rmtree", "webbrowser.open", "pip.main",
-    "torch.hub.load", "timeit.timeit", "doctest.debug_script", "bdb.Bdb.run", "pdb.run",
-    "code.InteractiveInterpreter",
+    "torch.hub.load", "torch.load", "torch.serialization._load", "torch.storage._load_from_bytes",
+    "marshal.loads", "types.FunctionType", "types.CodeType",
+    "pickle.loads", "pickle.load", "_pickle.loads", "_pickle.load",
+    "dill.loads", "dill.load", "cloudpickle.loads", "joblib.load",
+    "timeit.timeit", "doctest.debug_script", "pdb.run", "pdb.runctx", "pdb.runcall",
+    "profile.run", "profile.runctx", "cProfile.run", "cProfile.runctx",
+    "code.InteractiveInterpreter", "code.InteractiveConsole", "code.compile_command",
+    "uuid._get_command_stdout",
 })
 _EXEC_PREFIXES = (
-    "subprocess.", "runpy.", "commands.", "ctypes.", "cffi.", "os.exec", "os.spawn", "os.fork",
-    "posix.exec", "posix.spawn", "pip._internal.", "asyncio.create_subprocess", "multiprocessing.",
+    "subprocess.", "_posixsubprocess.", "runpy.", "commands.", "ctypes.", "_ctypes.", "cffi.",
+    "os.exec", "os.spawn", "os.fork", "posix.exec", "posix.spawn", "pip._internal.",
+    "asyncio.create_subprocess", "multiprocessing.", "bdb.",
 )
 _NET_PREFIXES = (
     "socket.", "urllib.", "http.client.", "requests.", "httpx.", "aiohttp.",
     "ftplib.", "smtplib.", "xmlrpc.", "ssl.",
 )
 _OBF_EXACT = frozenset({
-    "builtins.getattr", "__builtin__.getattr", "operator.attrgetter", "operator.methodcaller",
+    "builtins.getattr", "__builtin__.getattr",
+    "operator.attrgetter", "operator.methodcaller",
+    "_operator.attrgetter", "_operator.methodcaller",
+    "sys.modules", "sys._getframe", "gc.get_objects",
 })
 _STR_OPS = frozenset({
     "SHORT_BINUNICODE", "BINUNICODE", "BINUNICODE8", "UNICODE", "STRING",
     "SHORT_BINSTRING", "BINSTRING",
 })
 _PUSH_UNKNOWN_OPS = frozenset({
-    "BINBYTES", "SHORT_BINBYTES", "BINBYTES8", "INT", "BININT", "BININT1", "BININT2",
+    "BINBYTES", "SHORT_BINBYTES", "BINBYTES8", "BYTEARRAY8", "INT", "BININT", "BININT1", "BININT2",
     "LONG", "LONG1", "LONG4", "FLOAT", "BINFLOAT", "NONE", "NEWTRUE", "NEWFALSE",
     "EMPTY_TUPLE", "EMPTY_LIST", "EMPTY_DICT", "EMPTY_SET", "EMPTY_FROZENSET", "PERSID",
 })
@@ -240,6 +250,14 @@ def _scan_pickle_bytes(
                 elif name in ("TUPLE", "LIST", "DICT", "OBJ", "FROZENSET"):
                     _pop_to_mark(stack)
                     stack.append(_UNKNOWN)
+                elif name in ("APPENDS", "SETITEMS", "ADDITEMS"):
+                    _pop_to_mark(stack)
+                elif name == "APPEND":
+                    if stack:
+                        stack.pop()
+                elif name == "SETITEM":
+                    for _ in range(min(2, len(stack))):
+                        stack.pop()
                 elif name == "TUPLE1":
                     if stack:
                         stack.pop()
