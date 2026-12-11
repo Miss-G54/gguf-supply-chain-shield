@@ -26,11 +26,19 @@ from gguf_shield.provenance.registry import verify_repository
 _MAX_CONFIG_BYTES = 8 * 1024 * 1024
 _TEMPLATE_JSON_NAMES = frozenset({"tokenizer_config.json", "chat_template.json", "processor_config.json"})
 _CONFIG_JSON_NAMES = frozenset(
-    {"config.json", "processor_config.json", "feature_extractor_config.json", "preprocessor_config.json"}
+    {
+        "config.json",
+        "generation_config.json",
+        "processor_config.json",
+        "feature_extractor_config.json",
+        "preprocessor_config.json",
+    }
 )
 _TEMPLATE_EXTS = frozenset({".jinja", ".j2", ".jinja2"})
-_SENSITIVE_ABS_PREFIXES = ("/etc/", "/root/", "/proc/", "/sys/", "/var/run/")
+_SENSITIVE_ABS_PREFIXES = ("/etc/", "/root/", "/proc/", "/sys/", "/var/run/", "/dev/", "/private/etc/")
+_SENSITIVE_SUBDIR_MARKERS = (".ssh/", ".aws/", ".kube/", ".gnupg/", ".docker/")
 _DIRECTIVE_RE = re.compile(r"^\s*(FROM|TEMPLATE|SYSTEM|ADAPTER)\s+(.*)$", re.IGNORECASE)
+_GO_TPL_DANGEROUS_RE = re.compile(r"\{\{.*?\b(?:call|js)\b.*?\}\}", re.DOTALL)
 
 
 def is_bundle_file(path: Path) -> bool:
@@ -73,6 +81,25 @@ def _extract_json_templates(data: dict[str, Any], prefix: str) -> dict[str, str]
 
 
 def _scan_automap(data: dict[str, Any], rel: str, findings: list[Finding]) -> None:
+    custom_gen = data.get("custom_generate")
+    if isinstance(custom_gen, str) and custom_gen.strip():
+        cval = custom_gen.strip()
+        is_remote = "/" in cval or "--" in cval
+        findings.append(
+            Finding(
+                rule_id="HF-AUTOMAP-002" if is_remote else "HF-AUTOMAP-001",
+                severity=Severity.CRITICAL if is_remote else Severity.HIGH,
+                category="supply_chain_code",
+                title="Executable trust_remote_code custom_generate hook",
+                message=(
+                    f"{rel} specifies `custom_generate = {cval!r}`, loading untrusted Python generation "
+                    "logic when `trust_remote_code=True`."
+                ),
+                location=f"{rel}:custom_generate",
+                evidence=cval[:140],
+                remediation="Remove `custom_generate` or audit the pinned module before enabling `trust_remote_code`.",
+            )
+        )
     auto_map = data.get("auto_map")
     if not isinstance(auto_map, dict) or not auto_map:
         return
@@ -212,7 +239,13 @@ def _scan_modelfile(path: Path, rel: str, findings: list[Finding]) -> None:
         loc = f"{rel}:line:{lineno}:{directive}"
         if directive in ("FROM", "ADAPTER"):
             norm = body.replace("\\", "/")
-            if ".." in norm.split("/") or norm.startswith(_SENSITIVE_ABS_PREFIXES) or ".ssh/" in norm:
+            low_norm = norm.lower()
+            if (
+                ".." in norm.split("/")
+                or low_norm.startswith(_SENSITIVE_ABS_PREFIXES)
+                or low_norm.startswith(("file://", "~/"))
+                or any(tok in low_norm for tok in _SENSITIVE_SUBDIR_MARKERS)
+            ):
                 findings.append(
                     Finding(
                         rule_id="OLLAMA-PATH-001",
@@ -226,10 +259,9 @@ def _scan_modelfile(path: Path, rel: str, findings: list[Finding]) -> None:
                     )
                 )
         elif directive in ("TEMPLATE", "SYSTEM"):
-            before = len(findings)
             scan_unicode_stego(body, loc, findings)
             scan_text_payloads(body, loc, findings, False, seen)
-            if len(findings) == before and re.search(r"\{\{.*?\b(?:call|js)\b.*?\}\}", body):
+            if _GO_TPL_DANGEROUS_RE.search(body):
                 findings.append(
                     Finding(
                         rule_id="OLLAMA-TPL-001",
@@ -288,7 +320,7 @@ def _scan_single_companion(
                 for tkey, tbody in sorted(extracted.items()):
                     templates[tkey] = tbody
                     findings.extend(analyze_chat_template(tbody, template_key=tkey))
-            if low in _CONFIG_JSON_NAMES:
+            if low in _CONFIG_JSON_NAMES or low in _TEMPLATE_JSON_NAMES:
                 _scan_automap(data, rel, findings)
             if is_adapter:
                 findings.extend(audit_peft_adapter_config(data, rel, custom_registry=custom_registry))
@@ -316,10 +348,32 @@ def scan_bundle(
         fmt_label = "bundle-file"
     elif target.is_dir():
         fmt_label = "model-bundle"
+        root_resolved = target.resolve()
         for child in sorted(target.rglob("*")):
-            if not child.is_file() or any(p.startswith(".git") for p in child.relative_to(target).parts):
+            if any(p.startswith(".git") for p in child.relative_to(target).parts):
                 continue
             rel = child.relative_to(target).as_posix()
+            if child.is_symlink():
+                try:
+                    resolved = child.resolve()
+                except (OSError, RuntimeError):
+                    resolved = None
+                if resolved is None or (root_resolved not in resolved.parents and resolved != root_resolved):
+                    findings.append(
+                        Finding(
+                            rule_id="BUNDLE-SYMLINK-001",
+                            severity=Severity.CRITICAL,
+                            category="binary_structure",
+                            title=f"Bundle symlink escapes model directory ({rel})",
+                            message=f"Symlink `{rel}` resolves outside `{target.name}` or forms a loop.",
+                            location=rel,
+                            evidence=str(resolved)[:120] if resolved else rel,
+                            remediation="Remove out-of-tree symlinks from model bundles before scanning or loading.",
+                        )
+                    )
+                    continue
+            if not child.is_file():
+                continue
             low = child.name.lower()
             if low.endswith(".gguf"):
                 fr = inspect_gguf(child)
