@@ -44,21 +44,29 @@ def _check_metadata_value(key: str, raw_head: bytes | None, findings: list[Findi
     """Flag embedded executable magic bytes inside GGUF string metadata values."""
     if not raw_head or len(raw_head) < 4:
         return
+    stripped = raw_head.lstrip(b"\x00\r\n\t ")
     for magic, label, severity in EXECUTABLE_MAGICS:
-        if len(magic) >= 3 and raw_head.startswith(magic):
-            findings.append(
-                Finding(
-                    rule_id="GGUF-META-EXEC",
-                    severity=severity,
-                    category="binary_metadata",
-                    title=f"Executable/archive header embedded in GGUF metadata ({label})",
-                    message=f"Metadata key {key!r} starts with {label} magic bytes.",
-                    location=f"metadata:{key}",
-                    evidence=f"head={raw_head[:16]!r}",
-                    remediation="Reject this model; metadata strings must not embed executables.",
-                )
+        if magic == b"MZ":
+            if not (stripped.startswith(b"MZ") and any(b < 0x20 or b >= 0x7F for b in stripped[2:16])):
+                continue
+        elif len(magic) >= 3:
+            if not stripped.startswith(magic):
+                continue
+        else:
+            continue
+        findings.append(
+            Finding(
+                rule_id="GGUF-META-EXEC",
+                severity=severity,
+                category="binary_metadata",
+                title=f"Executable/archive header embedded in GGUF metadata ({label})",
+                message=f"Metadata key {key!r} starts with {label} magic bytes.",
+                location=f"metadata:{key}",
+                evidence=f"head={raw_head[:16]!r}",
+                remediation="Reject this model; metadata strings must not embed executables.",
             )
-            return
+        )
+        return
 
 
 def inspect_gguf(path: str | Path) -> FormatReport:
@@ -131,9 +139,7 @@ def inspect_gguf_stream(fh: BinaryIO, file_size: int, *, label: str = "<stream>"
                     )
                 )
             metadata[key] = val
-            if (key == "tokenizer.chat_template" or key.startswith("tokenizer.chat_template.")) and isinstance(
-                val, str
-            ):
+            if "chat_template" in key.lower() and isinstance(val, str):
                 if key in chat_templates:
                     dup_tpl_counter += 1
                     chat_templates[f"{key}#dup{dup_tpl_counter}"] = val
@@ -341,10 +347,20 @@ def inspect_gguf_stream(fh: BinaryIO, file_size: int, *, label: str = "<stream>"
                 intervals.append((t.offset, rel_end, t.name))
 
         intervals.sort(key=lambda item: (item[0], item[1]))
+        unknown_offsets = [t.offset for t in tensors if t.nbytes is None]
+        gap_floor = min(alignment, 32)
         overlap_reported = 0
         slack_gaps: list[tuple[int, int]] = []
+
+        def _has_unknown_in_range(rel_start: int, rel_end: int) -> bool:
+            return any(rel_start <= uo < rel_end for uo in unknown_offsets)
+
         if intervals:
-            if intervals[0][0] >= alignment and tensor_data_start + intervals[0][0] <= file_size:
+            if (
+                intervals[0][0] >= gap_floor
+                and tensor_data_start + intervals[0][0] <= file_size
+                and not _has_unknown_in_range(0, intervals[0][0])
+            ):
                 slack_gaps.append((tensor_data_start, intervals[0][0]))
             max_start, max_end, max_name = intervals[0]
             for cur_start, cur_end, cur_name in intervals[1:]:
@@ -364,12 +380,16 @@ def inspect_gguf_stream(fh: BinaryIO, file_size: int, *, label: str = "<stream>"
                                 location=f"tensor:{cur_name}",
                             )
                         )
-                elif cur_start - max_end >= alignment and tensor_data_start + cur_start <= file_size:
+                elif (
+                    cur_start - max_end >= gap_floor
+                    and tensor_data_start + cur_start <= file_size
+                    and not _has_unknown_in_range(max_end, cur_start)
+                ):
                     slack_gaps.append((tensor_data_start + max_end, cur_start - max_end))
                 if cur_end > max_end:
                     max_start, max_end, max_name = cur_start, cur_end, cur_name
 
-        if all_sizes_known and slack_gaps:
+        if slack_gaps:
             for gap_off, gap_len in sorted(slack_gaps, key=lambda g: g[1], reverse=True)[:16]:
                 findings.extend(
                     inspect_slack_gap(
