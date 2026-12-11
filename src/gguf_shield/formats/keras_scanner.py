@@ -15,10 +15,12 @@ import base64
 import binascii
 import json
 import re
+import stat
 import zipfile
 from pathlib import Path
 from typing import Any
 
+from gguf_shield.formats.pickle_scanner import _MAX_PKL_MEMBER_BYTES, _scan_pickle_bytes
 from gguf_shield.models import Finding, FormatReport, Severity
 
 HDF5_MAGIC = b"\x89HDF\r\n\x1a\n"
@@ -30,49 +32,26 @@ _MAX_H5_SCAN_BYTES = 4 * 1024 * 1024  # 4 MiB bounded header scan for legacy .h5
 _MAX_WALK_DEPTH = 48
 
 _SAFE_MODULE_PREFIXES: tuple[str, ...] = (
-    "keras",
-    "tf_keras",
-    "tensorflow",
-    "numpy",
-    "torch",
-    "jax",
-    "flax",
-    "optree",
-    "ml_dtypes",
-    "collections",
-    "typing",
+    "keras", "tf_keras", "tensorflow", "numpy", "torch",
+    "jax", "flax", "optree", "ml_dtypes", "collections", "typing",
 )
 
+_DANGEROUS_SAFE_NS_GADGETS: frozenset[tuple[str, str]] = frozenset({
+    ("keras", "load_model"), ("tf_keras", "load_model"), ("tensorflow", "load_model"),
+    ("torch", "load"), ("numpy", "load"), ("numpy", "loadtxt"),
+    ("tensorflow", "gfile"), ("tensorflow", "read_file"),
+})
+_GETFILE_ROOTS: frozenset[str] = frozenset({"keras", "tf_keras", "tensorflow"})
+_URI_CONFIG_KEYS: tuple[str, ...] = ("origin", "url", "uri", "source_url", "weights_url")
+_PICKLE_ZIP_EXTS: tuple[str, ...] = (".pkl", ".pickle", ".pt", ".pth")
+
 _DANGEROUS_MODULES: frozenset[str] = frozenset({
-    "os",
-    "posix",
-    "nt",
-    "subprocess",
-    "builtins",
-    "__builtin__",
-    "sys",
-    "importlib",
-    "shutil",
-    "socket",
-    "urllib",
-    "http",
-    "requests",
-    "ctypes",
-    "marshal",
-    "pickle",
-    "_pickle",
-    "runpy",
-    "pty",
-    "webbrowser",
-    "pathlib",
-    "operator",
-    "functools",
-    "code",
-    "exec",
-    "eval",
-    "tempfile",
-    "glob",
-    "signal",
+    "os", "posix", "nt", "subprocess", "builtins", "__builtin__", "sys", "importlib",
+    "shutil", "socket", "urllib", "http", "requests", "ctypes", "marshal", "pickle",
+    "_pickle", "runpy", "pty", "webbrowser", "pathlib", "operator", "functools", "code",
+    "exec", "eval", "tempfile", "glob", "signal", "codecs", "pdb", "bdb", "timeit",
+    "shlex", "tarfile", "zipfile", "sqlite3", "asyncio", "multiprocessing", "logging",
+    "pip", "setuptools", "types", "xmlrpc",
 })
 
 _DANGEROUS_BYTECODE_TOKENS = re.compile(
@@ -171,7 +150,8 @@ def _audit_config_node(node: Any, path_prefix: str, findings: list[Finding], dep
     # 2. Arbitrary module gadget (CVE-2025-1550)
     if module:
         root_mod = module.split(".", 1)[0].lower()
-        if root_mod in _DANGEROUS_MODULES:
+        cls_low = cls_name.lower()
+        if root_mod in _DANGEROUS_MODULES or (root_mod, cls_low) in _DANGEROUS_SAFE_NS_GADGETS:
             findings.append(
                 Finding(
                     rule_id="KERAS-MODULE-001",
@@ -184,8 +164,11 @@ def _audit_config_node(node: Any, path_prefix: str, findings: list[Finding], dep
                     remediation="Block untrusted .keras models referencing stdlib/system modules outside keras/tensorflow.",
                 )
             )
-        elif root_mod == "keras" and cls_name in ("get_file", "download_file") or module.endswith(".get_file"):
-            origin = str(cfg.get("origin") or "") if isinstance(cfg, dict) else ""
+        elif (
+            (root_mod in _GETFILE_ROOTS and cls_low in ("get_file", "download_file"))
+            or module.lower().endswith(".get_file")
+        ):
+            origin = str(cfg.get("origin") or cfg.get("url") or "") if isinstance(cfg, dict) else ""
             findings.append(
                 Finding(
                     rule_id="KERAS-GETFILE-001",
@@ -214,21 +197,23 @@ def _audit_config_node(node: Any, path_prefix: str, findings: list[Finding], dep
 
     # 3. External URL / origin URI inside config dict
     if isinstance(cfg, dict):
-        origin_val = cfg.get("origin")
-        if isinstance(origin_val, str) and _URI_SCHEME_RE.match(origin_val.strip()):
-            if not any(f.rule_id == "KERAS-GETFILE-001" and f.location == path_prefix for f in findings):
-                findings.append(
-                    Finding(
-                        rule_id="KERAS-GETFILE-001",
-                        severity=Severity.HIGH,
-                        category="keras_ssrf",
-                        title="External origin URI embedded in Keras layer config",
-                        message="Layer config embeds an external URI that may trigger network egress on model load.",
-                        location=path_prefix,
-                        evidence=f"origin={origin_val[:180]!r}",
-                        remediation="Inspect and strip external URLs from serialized model configs.",
+        for uri_key in _URI_CONFIG_KEYS:
+            uri_val = cfg.get(uri_key)
+            if isinstance(uri_val, str) and _URI_SCHEME_RE.match(uri_val.strip()):
+                if not any(f.rule_id == "KERAS-GETFILE-001" and f.location == path_prefix for f in findings):
+                    findings.append(
+                        Finding(
+                            rule_id="KERAS-GETFILE-001",
+                            severity=Severity.HIGH,
+                            category="keras_ssrf",
+                            title="External origin URI embedded in Keras layer config",
+                            message="Layer config embeds an external URI that may trigger network egress on model load.",
+                            location=path_prefix,
+                            evidence=f"{uri_key}={uri_val[:180]!r}",
+                            remediation="Inspect and strip external URLs from serialized model configs.",
+                        )
                     )
-                )
+                break
 
     for key, val in node.items():
         if isinstance(val, (dict, list)):
@@ -300,19 +285,30 @@ def inspect_keras(path: str | Path) -> FormatReport:
             for info in infos:
                 total_uncomp += info.file_size
                 total_comp += max(1, info.compress_size)
-                if _is_zip_slip(info.filename):
+                if _is_zip_slip(info.filename) or stat.S_ISLNK((info.external_attr >> 16) & 0xFFFF):
                     findings.append(
                         Finding(
                             rule_id="KERAS-ZIP-001",
                             severity=Severity.CRITICAL,
                             category="archive_traversal",
-                            title="ZIP slip path traversal inside .keras archive",
-                            message=f"Archive entry {info.filename!r} attempts path traversal outside extraction root.",
+                            title="ZIP slip or symlink entry inside .keras archive",
+                            message=f"Archive entry {info.filename!r} attempts traversal or symlink escape.",
                             location=f"zip:{info.filename}",
                             evidence=info.filename,
-                            remediation="Reject .keras archives with absolute or '..' path entries.",
+                            remediation="Reject .keras archives with symlinks, absolute, or '..' path entries.",
                         )
                     )
+                    continue
+                if (
+                    not info.is_dir()
+                    and info.filename.lower().endswith(_PICKLE_ZIP_EXTS)
+                    and info.file_size <= _MAX_PKL_MEMBER_BYTES
+                ):
+                    pkl_findings, _, _, _ = _scan_pickle_bytes(
+                        zf.read(info)[:_MAX_PKL_MEMBER_BYTES],
+                        f"zip:{info.filename}",
+                    )
+                    findings.extend(pkl_findings)
             if total_comp > 0 and (total_uncomp / total_comp) > _MAX_ARCHIVE_RATIO and total_uncomp > _MAX_CONFIG_BYTES:
                 findings.append(
                     Finding(
