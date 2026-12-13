@@ -79,6 +79,20 @@ DANGEROUS_GLOBALS: frozenset[str] = frozenset(
         "config",
         "request",
         "self",
+        "url_for",
+        "get_flashed_messages",
+        "current_app",
+        "jinja2",
+        "werkzeug",
+        "shutil",
+        "socket",
+        "urllib",
+        "ctypes",
+        "pickle",
+        "marshal",
+        "codecs",
+        "pty",
+        "pathlib",
     }
 )
 
@@ -166,7 +180,7 @@ BASE64_CANDIDATE_PATTERN = re.compile(
 NFKC_DUNDER_RE = re.compile(r"__[a-zA-Z0-9_]{3,24}__")
 FIELD_SPLIT_RE = re.compile(r"[.\[\]]+")
 
-ATTR_TRAVERSAL_FILTERS: frozenset[str] = frozenset({"groupby", "sort", "unique", "min", "max", "sum"})
+ATTR_TRAVERSAL_FILTERS: frozenset[str] = frozenset({"groupby", "sort", "unique", "min", "max", "sum", "join"})
 
 BIDI_CHARS: frozenset[str] = frozenset(
     {"\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069"}
@@ -193,17 +207,24 @@ def has_dangerous_dunder_path(attr_expr: str) -> bool:
     return any(is_dangerous_dunder(seg) for seg in FIELD_SPLIT_RE.split(attr_expr) if seg)
 
 
-def find_dangerous_format_field(fmt_str: str) -> str | None:
-    """Zero-execution check for dunder/frame attribute traversal inside str.format() fields."""
-    if "{" not in fmt_str:
+def find_dangerous_format_field(fmt_str: str, _depth: int = 0) -> str | None:
+    """Zero-execution recursive check for dunder/frame traversal inside str.format() fields & format_specs."""
+    if "{" not in fmt_str or _depth > 4:
         return None
     try:
-        parsed_fields = [f for _, f, _, _ in string.Formatter().parse(fmt_str) if f]
+        parsed = list(string.Formatter().parse(fmt_str))
     except ValueError:
-        parsed_fields = re.findall(r"\{([^{}]+)\}", fmt_str)
-    for field in parsed_fields:
-        if has_dangerous_dunder_path(field):
-            return field
+        for field in re.findall(r"\{([^{}]+)\}", fmt_str):
+            if has_dangerous_dunder_path(field):
+                return field
+        return None
+    for _, field_name, format_spec, _ in parsed:
+        if field_name and has_dangerous_dunder_path(field_name):
+            return field_name
+        if format_spec and "{" in format_spec:
+            nested = find_dangerous_format_field(format_spec, _depth + 1)
+            if nested is not None:
+                return nested
     return None
 
 

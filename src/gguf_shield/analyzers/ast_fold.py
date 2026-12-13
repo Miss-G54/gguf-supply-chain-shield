@@ -1,6 +1,7 @@
 """Pure-static, bounded constant folder for Jinja2 AST expressions (zero execution)."""
 from __future__ import annotations
 
+import string
 from typing import Any
 
 from jinja2 import nodes
@@ -31,6 +32,44 @@ def _safe_percent_format(fmt: str, arg: Any) -> Any:
     if isinstance(result, str) and len(result) <= MAX_FOLD_STRING_LEN:
         return result
     return _UNRESOLVED
+
+
+def _safe_brace_format(fmt: str, args: list[Any]) -> Any:
+    """Safely fold positional `{}`/`{0}` str.format() on scalar args with zero attribute traversal."""
+    if len(fmt) > 512 or not all(isinstance(a, (str, int, float, bool)) for a in args):
+        return _UNRESOLVED
+    try:
+        parsed = list(string.Formatter().parse(fmt))
+    except ValueError:
+        return _UNRESOLVED
+    out: list[str] = []
+    auto_idx = 0
+    total = 0
+    for lit, field, spec, conv in parsed:
+        if lit:
+            total += len(lit)
+            if total > MAX_FOLD_STRING_LEN:
+                return _UNRESOLVED
+            out.append(lit)
+        if field is None:
+            continue
+        if spec or conv not in (None, "s", "r"):
+            return _UNRESOLVED
+        if field == "":
+            idx = auto_idx
+            auto_idx += 1
+        elif field.isdigit():
+            idx = int(field)
+        else:
+            return _UNRESOLVED
+        if idx < 0 or idx >= len(args):
+            return _UNRESOLVED
+        piece = repr(args[idx]) if conv == "r" else str(args[idx])
+        total += len(piece)
+        if total > MAX_FOLD_STRING_LEN:
+            return _UNRESOLVED
+        out.append(piece)
+    return "".join(out)
 
 
 def fold_expr(
@@ -102,6 +141,26 @@ def _fold_inner(node: nodes.Node | None, bindings: dict[str, Any], depth: int) -
             return left + right
         return _UNRESOLVED
 
+    if isinstance(node, nodes.Sub):
+        left = _fold_inner(node.left, bindings, depth + 1)
+        right = _fold_inner(node.right, bindings, depth + 1)
+        if isinstance(left, int) and isinstance(right, int) and not isinstance(left, bool) and not isinstance(right, bool):
+            return left - right
+        return _UNRESOLVED
+
+    if isinstance(node, nodes.FloorDiv):
+        left = _fold_inner(node.left, bindings, depth + 1)
+        right = _fold_inner(node.right, bindings, depth + 1)
+        if (
+            isinstance(left, int)
+            and isinstance(right, int)
+            and not isinstance(left, bool)
+            and not isinstance(right, bool)
+            and right != 0
+        ):
+            return left // right
+        return _UNRESOLVED
+
     if isinstance(node, nodes.Mul):
         left = _fold_inner(node.left, bindings, depth + 1)
         right = _fold_inner(node.right, bindings, depth + 1)
@@ -166,6 +225,12 @@ def _fold_inner(node: nodes.Node | None, bindings: dict[str, Any], depth: int) -
                 return base[key]
         return _UNRESOLVED
 
+    if isinstance(node, nodes.Getattr):
+        base = _fold_inner(node.node, bindings, depth + 1)
+        if isinstance(base, dict) and node.attr in base:
+            return base[node.attr]
+        return _UNRESOLVED
+
     if isinstance(node, nodes.Call) and isinstance(node.node, nodes.Getattr) and not node.kwargs:
         recv = _fold_inner(node.node.node, bindings, depth + 1)
         if isinstance(recv, str):
@@ -179,6 +244,17 @@ def _fold_inner(node: nodes.Node | None, bindings: dict[str, Any], depth: int) -
                 return recv.upper()
             if mname == "strip" and (not cargs or (len(cargs) == 1 and isinstance(cargs[0], str))):
                 return recv.strip(cargs[0]) if cargs else recv.strip()
+            if mname == "lstrip" and (not cargs or (len(cargs) == 1 and isinstance(cargs[0], str))):
+                return recv.lstrip(cargs[0]) if cargs else recv.lstrip()
+            if mname == "rstrip" and (not cargs or (len(cargs) == 1 and isinstance(cargs[0], str))):
+                return recv.rstrip(cargs[0]) if cargs else recv.rstrip()
+            if mname == "swapcase" and not cargs:
+                return recv.swapcase()
+            if mname == "split" and (not cargs or (len(cargs) == 1 and isinstance(cargs[0], str))):
+                parts = recv.split(cargs[0]) if cargs else recv.split()
+                return parts if len(parts) <= MAX_FOLD_LIST_LEN else _UNRESOLVED
+            if mname == "format":
+                return _safe_brace_format(recv, cargs)
             if mname == "join" and len(cargs) == 1 and isinstance(cargs[0], (list, str)):
                 joined = recv.join(str(x) for x in cargs[0])
                 return joined if len(joined) <= MAX_FOLD_STRING_LEN else _UNRESOLVED
@@ -246,9 +322,16 @@ def _fold_inner(node: nodes.Node | None, bindings: dict[str, Any], depth: int) -
             return target.capitalize()
         if fname == "title" and isinstance(target, str):
             return target.title()
+        if fname in ("safe", "e", "escape") and isinstance(target, str):
+            return target
+        if fname in ("default", "d"):
+            if target is not None and target != "":
+                return target
+            return fargs[0] if fargs and fargs[0] is not _UNRESOLVED else _UNRESOLVED
         if fname == "replace" and isinstance(target, str) and len(fargs) >= 2:
             if isinstance(fargs[0], str) and isinstance(fargs[1], str):
-                replaced = target.replace(fargs[0], fargs[1])
+                count = fargs[2] if len(fargs) >= 3 and isinstance(fargs[2], int) and not isinstance(fargs[2], bool) else -1
+                replaced = target.replace(fargs[0], fargs[1], count)
                 return replaced if len(replaced) <= MAX_FOLD_STRING_LEN else _UNRESOLVED
 
     return _UNRESOLVED
