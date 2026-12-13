@@ -8,7 +8,7 @@ dense weight buffers in O(1) seek.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import BinaryIO
 
 from gguf_shield.analyzers.template_rules import scan_text_payloads, scan_unicode_stego
 from gguf_shield.formats.onnx_helpers import (
@@ -19,6 +19,7 @@ from gguf_shield.formats.onnx_helpers import (
     MAX_WIRE_FIELDS,
     ONNX_DTYPES,
     SAFE_ONNX_DOMAINS,
+    build_onnx_report,
     check_local_external_symlink,
     is_unsafe_external_location,
     make_custom_op_finding,
@@ -47,6 +48,7 @@ from gguf_shield.formats.protobuf_wire import (
 from gguf_shield.models import Finding, FormatReport, TensorInfo
 
 OnnxFormatError = ProtobufWireError
+_MAX_TENSOR_STRINGS = 64
 
 
 def is_onnx_artifact(path: Path) -> bool:
@@ -137,7 +139,10 @@ class _OnnxWalker:
             elif fn == 2 and wt == 0:
                 dtype_id = _read_varint(fh, end_offset)
             elif fn == 6 and wt == 2:
-                str_payloads.append(_read_bounded_str(fh, end_offset, max_bytes=16384))
+                if len(str_payloads) < _MAX_TENSOR_STRINGS:
+                    str_payloads.append(_read_bounded_str(fh, end_offset, max_bytes=16384))
+                else:
+                    _skip_field(fh, wt, end_offset)
             elif fn == 8 and wt == 2:
                 name = _read_bounded_str(fh, end_offset, max_bytes=4096)
             elif fn == 13 and wt == 2:
@@ -281,6 +286,11 @@ class _OnnxWalker:
                     )
             elif fn == 10 and wt == 2:
                 fn_domain = _read_bounded_str(fh, end_offset, max_bytes=4096)
+            elif fn == 11 and wt == 2:
+                _, a_end = _read_length(fh, end_offset)
+                self._parse_attr(
+                    fh, a_end, depth=0, graph_name=f"fn:{fn_name or 'function'}", node_label=fn_name or "function"
+                )
             else:
                 _skip_field(fh, wt, end_offset)
         if fn_domain:
@@ -360,8 +370,10 @@ class _OnnxWalker:
                 self._scan_text(self.producer_name, f"{self.display_path}:producer_name")
             elif fn == 3 and wt == 2:
                 self.producer_version = _read_bounded_str(fh, file_size, max_bytes=4096)
+                self._scan_text(self.producer_version, f"{self.display_path}:producer_version")
             elif fn == 4 and wt == 2:
                 self.model_domain = _read_bounded_str(fh, file_size, max_bytes=4096)
+                self._scan_text(self.model_domain, f"{self.display_path}:model_domain")
             elif fn == 5 and wt == 0:
                 self.model_version = _read_varint(fh, file_size)
             elif fn == 6 and wt == 2:
@@ -421,27 +433,16 @@ def inspect_onnx(path: str | Path, *, display_location: str | None = None) -> Fo
                     )
                 )
 
-    meta: dict[str, Any] = {
-        "ir_version": walker.ir_version,
-        "producer_name": walker.producer_name,
-        "producer_version": walker.producer_version,
-        "opsets": [{"domain": d, "version": v} for d, v in walker.opsets],
-        "metadata_props": walker.metadata_props,
-        "custom_domains": sorted(walker.custom_domains),
-    }
-    return FormatReport(
-        path=label,
-        file_format="onnx",
-        format_version=f"ir{walker.ir_version or 0}",
+    return build_onnx_report(
+        label=label,
         file_size=file_size,
-        header_end=file_size,
-        tensor_data_start=file_size,
-        declared_data_end=file_size,
-        trailing_bytes=0,
-        alignment=1,
+        ir_version=walker.ir_version,
+        producer_name=walker.producer_name,
+        producer_version=walker.producer_version,
+        opsets=walker.opsets,
+        metadata_props=walker.metadata_props,
+        custom_domains=walker.custom_domains,
         tensor_count=walker.tensor_count,
-        metadata_count=len(walker.metadata_props),
-        metadata=meta,
         tensors=walker.tensors,
         chat_templates=walker.chat_templates,
         findings=walker.findings,

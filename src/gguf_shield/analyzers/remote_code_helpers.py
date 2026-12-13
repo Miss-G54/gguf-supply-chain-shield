@@ -199,6 +199,12 @@ def _fold_bytes(node: ast.AST, str_vars: dict[str, str], depth: int) -> bytes | 
         return None
     if isinstance(node, ast.Constant) and isinstance(node.value, bytes):
         return node.value[:_MAX_FOLD_LEN]
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("bytes", "bytearray") and len(node.args) == 1:
+        seq = node.args[0]
+        if isinstance(seq, (ast.List, ast.Tuple)) and len(seq.elts) <= _MAX_FOLD_LEN:
+            vals = [_fold_int(el) for el in seq.elts]
+            if all(v is not None and 0 <= v <= 255 for v in vals):
+                return bytes(v for v in vals if v is not None)
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
         attr = node.func.attr
         if attr == "fromhex" and isinstance(node.func.value, ast.Name) and node.func.value.id == "bytes" and len(node.args) == 1:
@@ -248,6 +254,26 @@ def fold_str(node: ast.AST, str_vars: dict[str, str] | None = None, depth: int =
         if rs is not None and li is not None and 0 <= li <= _MAX_FOLD_LEN and len(rs) * li <= _MAX_FOLD_LEN:
             return rs * li
         return None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+        fmt = fold_str(node.left, sv, depth + 1)
+        if fmt is not None:
+            if isinstance(node.right, (ast.Tuple, ast.List)):
+                rhs_items = [fold_str(el, sv, depth + 1) for el in node.right.elts]
+                if all(p is not None for p in rhs_items):
+                    try:
+                        out = fmt % tuple(p for p in rhs_items if p is not None)
+                        return out if len(out) <= _MAX_FOLD_LEN else None
+                    except (TypeError, ValueError):
+                        return None
+            else:
+                rhs_s = fold_str(node.right, sv, depth + 1)
+                if rhs_s is not None:
+                    try:
+                        out = fmt % rhs_s
+                        return out if len(out) <= _MAX_FOLD_LEN else None
+                    except (TypeError, ValueError):
+                        return None
+        return None
     if isinstance(node, ast.JoinedStr):
         parts: list[str] = []
         total = 0
@@ -288,6 +314,20 @@ def fold_str(node: ast.AST, str_vars: dict[str, str] | None = None, depth: int =
                     if all(p is not None for p in items):
                         joined = sep.join(p for p in items if p is not None)
                         return joined if len(joined) <= _MAX_FOLD_LEN else None
+            if attr == "format":
+                fmt = fold_str(node.func.value, sv, depth + 1)
+                if fmt is not None:
+                    f_args = [fold_str(a, sv, depth + 1) for a in node.args]
+                    f_kw = {kw.arg: fold_str(kw.value, sv, depth + 1) for kw in node.keywords if kw.arg}
+                    if all(a is not None for a in f_args) and all(v is not None for v in f_kw.values()):
+                        try:
+                            out = fmt.format(
+                                *(a for a in f_args if a is not None),
+                                **{k: v for k, v in f_kw.items() if v is not None},
+                            )
+                            return out if len(out) <= _MAX_FOLD_LEN else None
+                        except (IndexError, KeyError, ValueError):
+                            return None
             if attr == "decode":
                 raw_b = _fold_bytes(node.func.value, sv, depth + 1)
                 if raw_b is not None:
@@ -316,13 +356,30 @@ def fold_path_str(node: ast.AST, str_vars: dict[str, str], depth: int = 0) -> st
             if isinstance(node.left.func, ast.Attribute) and node.left.func.attr == "home":
                 left = "~"
         return f"{left}/{right}" if left else right
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-        if node.func.attr == "join" and node.args:
+    if isinstance(node, ast.Call):
+        if isinstance(node.func, ast.Name) and node.func.id in ("Path", "PurePath", "PosixPath", "WindowsPath") and node.args:
             clean = [s for s in (fold_path_str(a, str_vars, depth + 1) for a in node.args) if s]
-            if len(clean) >= 2:
+            if clean:
                 return "/".join(clean)
-        if node.func.attr == "expanduser" and len(node.args) == 1:
-            return fold_path_str(node.args[0], str_vars, depth + 1)
+        if isinstance(node.func, ast.Attribute):
+            if node.func.attr == "home" and not node.args:
+                return "~"
+            if node.func.attr == "joinpath" and node.args:
+                left = fold_path_str(node.func.value, str_vars, depth + 1)
+                parts = [s for s in (fold_path_str(a, str_vars, depth + 1) for a in node.args) if s]
+                if left:
+                    parts = [left, *parts]
+                if len(parts) >= 2:
+                    return "/".join(parts)
+            if node.func.attr == "join" and node.args:
+                clean = [s for s in (fold_path_str(a, str_vars, depth + 1) for a in node.args) if s]
+                if len(clean) >= 2:
+                    return "/".join(clean)
+            if node.func.attr == "expanduser":
+                if len(node.args) == 1:
+                    return fold_path_str(node.args[0], str_vars, depth + 1)
+                if not node.args:
+                    return fold_path_str(node.func.value, str_vars, depth + 1)
     return None
 
 

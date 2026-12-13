@@ -26,204 +26,46 @@ from gguf_shield.analyzers.remote_code_helpers import (
     MAX_PY_BYTES,
     NET_EXACT,
     NET_PREFIXES,
-    STAR_EXPORTS,
     detect_nonstandard_coding,
     fold_path_str,
     fold_str,
-    is_dangerous_ref,
     is_safe_yaml_load,
+)
+from gguf_shield.analyzers.remote_code_resolver import (
+    collect_assignments as _collect_assignments,
+)
+from gguf_shield.analyzers.remote_code_resolver import (
+    collect_imports as _collect_imports,
+)
+from gguf_shield.analyzers.remote_code_resolver import (
+    extract_import_module_arg as _extract_import_module_arg,
+)
+from gguf_shield.analyzers.remote_code_resolver import (
+    resolve_expr as _resolve_expr,
+)
+from gguf_shield.analyzers.remote_code_resolver import (
+    resolve_target as _resolve_target,
 )
 from gguf_shield.models import Finding, Severity
 
 _ENV_REFS = frozenset({"os.environ", "os.environb", "os.getenv", "posix.environ", "nt.environ"})
 
 
-def _collect_imports(tree: ast.AST) -> tuple[dict[str, str], dict[str, str]]:
-    mod_aliases: dict[str, str] = {}
-    sym_aliases: dict[str, str] = {}
-    star_modules: list[str] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                bound = alias.asname or alias.name.split(".", 1)[0]
-                mod_aliases[bound] = alias.name if alias.asname else bound
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            for alias in node.names:
-                if alias.name == "*":
-                    star_modules.append(node.module)
-                    continue
-                sym_aliases[alias.asname or alias.name] = f"{node.module}.{alias.name}"
-    for mod in star_modules:
-        for sym in STAR_EXPORTS.get(mod, ()):
-            sym_aliases.setdefault(sym, f"{mod}.{sym}")
-    return mod_aliases, sym_aliases
-
-
-def _norm_builtins(ref: str) -> str:
-    if ref == "__builtins__":
-        return "builtins"
-    if ref.startswith("__builtins__."):
-        return "builtins." + ref[len("__builtins__."):]
-    return ref
-
-
-def _resolve_target(
-    raw: str,
-    mod_aliases: dict[str, str],
-    sym_aliases: dict[str, str],
-    val_aliases: dict[str, str] | None = None,
-) -> str:
-    va = val_aliases or {}
-    cur = _norm_builtins(raw)
-    for _ in range(4):
-        cur = _norm_builtins(cur)
-        if cur in va and va[cur] != cur:
-            cur = va[cur]
-            continue
-        if cur in sym_aliases and sym_aliases[cur] != cur:
-            cur = sym_aliases[cur]
-            continue
-        parts = cur.split(".")
-        head = parts[0]
-        if head in va and va[head] != head:
-            cur = ".".join([va[head], *parts[1:]])
-        elif head in sym_aliases and sym_aliases[head] != head:
-            cur = ".".join([sym_aliases[head], *parts[1:]])
-        elif head in mod_aliases and mod_aliases[head] != head:
-            cur = ".".join([mod_aliases[head], *parts[1:]])
-        else:
-            break
-    return _norm_builtins(cur)
-
-
-def _extract_import_module_arg(node: ast.Call, str_vars: dict[str, str]) -> str | None:
-    if node.args:
-        return fold_str(node.args[0], str_vars)
-    for kw in node.keywords:
-        if kw.arg == "name":
-            return fold_str(kw.value, str_vars)
-    return None
-
-
-def _resolve_mapping_lookup(base: str | None, key: str | None) -> str | None:
-    if not base or not key:
-        return None
-    if base == "sys.modules":
-        return key
-    if base in ("builtins", "builtins.__dict__"):
-        return f"builtins.{key}"
-    if base == "globals()" and key == "__builtins__":
-        return "builtins"
-    return None
-
-
-def _resolve_expr(
-    node: ast.AST,
-    mod_aliases: dict[str, str],
-    sym_aliases: dict[str, str],
-    val_aliases: dict[str, str],
-    str_vars: dict[str, str],
-) -> str | None:
-    if isinstance(node, ast.Name):
-        return _resolve_target(node.id, mod_aliases, sym_aliases, val_aliases)
-    if isinstance(node, ast.NamedExpr):
-        return _resolve_expr(node.value, mod_aliases, sym_aliases, val_aliases, str_vars)
-    if isinstance(node, ast.Attribute):
-        parent = _resolve_expr(node.value, mod_aliases, sym_aliases, val_aliases, str_vars)
-        return _resolve_target(f"{parent}.{node.attr}", mod_aliases, sym_aliases, val_aliases) if parent else None
-    if isinstance(node, ast.Subscript):
-        base = _resolve_expr(node.value, mod_aliases, sym_aliases, val_aliases, str_vars)
-        return _resolve_mapping_lookup(base, fold_str(node.slice, str_vars))
-    if isinstance(node, ast.Call):
-        if isinstance(node.func, ast.Attribute) and node.func.attr in ("get", "pop") and node.args:
-            recv = _resolve_expr(node.func.value, mod_aliases, sym_aliases, val_aliases, str_vars)
-            mapped = _resolve_mapping_lookup(recv, fold_str(node.args[0], str_vars))
-            if mapped is not None:
-                return mapped
-        fn = _resolve_expr(node.func, mod_aliases, sym_aliases, val_aliases, str_vars)
-        if fn in ("globals", "builtins.globals") and not node.args:
-            return "globals()"
-        if fn in ("vars", "builtins.vars") and len(node.args) == 1:
-            if _resolve_expr(node.args[0], mod_aliases, sym_aliases, val_aliases, str_vars) == "builtins":
-                return "builtins.__dict__"
-        if fn in ("importlib.import_module", "__import__", "builtins.__import__"):
-            return _extract_import_module_arg(node, str_vars)
-        if fn in ("getattr", "builtins.getattr") and len(node.args) >= 2:
-            t = _resolve_expr(node.args[0], mod_aliases, sym_aliases, val_aliases, str_vars)
-            a = fold_str(node.args[1], str_vars)
-            if t and a:
-                return _resolve_target(f"{t}.{a}", mod_aliases, sym_aliases, val_aliases)
-    return None
-
-
-def _unpack_assign(tgt: ast.AST, val: ast.AST, out: list[tuple[str, ast.AST]]) -> None:
-    if isinstance(tgt, ast.Name):
-        out.append((tgt.id, val))
-    elif isinstance(tgt, (ast.Tuple, ast.List)) and isinstance(val, (ast.Tuple, ast.List)):
-        if len(tgt.elts) == len(val.elts):
-            for t_el, v_el in zip(tgt.elts, val.elts, strict=True):
-                _unpack_assign(t_el, v_el, out)
-
-
-def _collect_assignments(
-    tree: ast.AST,
-    mod_aliases: dict[str, str],
-    sym_aliases: dict[str, str],
-) -> tuple[dict[str, str], dict[str, str]]:
-    str_vars: dict[str, str] = {}
-    val_aliases: dict[str, str] = {}
-    assigns: list[tuple[str, ast.AST]] = []
-    aug_adds: list[tuple[int, str, ast.AST]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assign) and node.value is not None:
-            for tgt in node.targets:
-                _unpack_assign(tgt, node.value, assigns)
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
-            assigns.append((node.target.id, node.value))
-        elif isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name):
-            assigns.append((node.target.id, node.value))
-        elif (
-            isinstance(node, ast.AugAssign)
-            and isinstance(node.op, ast.Add)
-            and isinstance(node.target, ast.Name)
-        ):
-            aug_adds.append((id(node), node.target.id, node.value))
-    applied_augs: set[int] = set()
-    for _ in range(3):
-        changed = False
-        for name, val_node in assigns:
-            folded = fold_str(val_node, str_vars)
-            if folded is not None and str_vars.get(name) != folded:
-                if name not in str_vars or str_vars[name] not in DANGEROUS_GETATTR_NAMES:
-                    str_vars[name] = folded
-                    changed = True
-            resolved = _resolve_expr(val_node, mod_aliases, sym_aliases, val_aliases, str_vars)
-            if resolved and resolved != name and val_aliases.get(name) != resolved:
-                prev = val_aliases.get(name)
-                if prev is None or not is_dangerous_ref(prev) or is_dangerous_ref(resolved):
-                    val_aliases[name] = resolved
-                    changed = True
-        for nid, name, val_node in aug_adds:
-            if nid in applied_augs or name not in str_vars:
-                continue
-            rhs = fold_str(val_node, str_vars)
-            if rhs is not None and len(str_vars[name]) + len(rhs) <= 4096:
-                str_vars[name] = str_vars[name] + rhs
-                applied_augs.add(nid)
-                changed = True
-        if not changed:
-            break
-    return str_vars, val_aliases
-
-
-def _emit_syntax_fallback(source: str, location: str, exc: SyntaxError, add: Callable[[Finding], None]) -> None:
+def _emit_syntax_fallback(
+    source: str,
+    location: str,
+    exc: SyntaxError | ValueError,
+    add: Callable[[Finding], None],
+) -> None:
+    lineno = getattr(exc, "lineno", None) or 1
+    msg = getattr(exc, "msg", None) or str(exc)
     add(Finding(
         rule_id="PYCODE-SYNTAX-001", severity=Severity.MEDIUM, category="supply_chain_code",
         title=f"Unparseable Python module ({location})",
-        message=f"AST parse failed at line {exc.lineno or 1}: {exc.msg}",
-        location=f"{location}:line:{exc.lineno or 1}", evidence=str(exc.msg)[:120],
+        message=f"AST parse failed at line {lineno}: {msg}",
+        location=f"{location}:line:{lineno}", evidence=str(msg)[:120],
     ))
-    for rx, rid, sev, title, msg, ev in (
+    for rx, rid, sev, title, fmsg, ev in (
         (FALLBACK_EXEC_RE, "PYCODE-EXEC-001", Severity.CRITICAL,
          f"Process/shell execution pattern in unparseable Python ({location})",
          "Regex fallback matched OS/subprocess execution call inside malformed Python file.", "fallback:exec"),
@@ -236,7 +78,7 @@ def _emit_syntax_fallback(source: str, location: str, exc: SyntaxError, add: Cal
     ):
         if rx.search(source):
             add(Finding(rule_id=rid, severity=sev, category="supply_chain_code",
-                        title=title, message=msg, location=location, evidence=ev))
+                        title=title, message=fmsg, location=location, evidence=ev))
 
 
 def _audit_invoked_ref(
@@ -282,7 +124,7 @@ def _audit_invoked_ref(
 def _analyze_ast(source: str, location: str, add: Callable[[Finding], None]) -> None:
     try:
         tree = ast.parse(source, filename=location)
-    except SyntaxError as exc:
+    except (SyntaxError, ValueError) as exc:
         _emit_syntax_fallback(source, location, exc, add)
         return
 

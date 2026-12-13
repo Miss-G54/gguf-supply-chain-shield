@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Any
 
-from gguf_shield.models import Finding, Severity
+from gguf_shield.models import Finding, FormatReport, Severity, TensorInfo
 
 MAX_TENSORS_RECORDED = 2048
 MAX_SUBGRAPH_DEPTH = 16
@@ -149,4 +150,47 @@ def make_malformed_finding(label: str, title: str, message: str, evidence: str =
         message=message,
         location=label,
         evidence=evidence[:140],
+    )
+
+
+def build_onnx_report(
+    *,
+    label: str,
+    file_size: int,
+    ir_version: int | None,
+    producer_name: str,
+    producer_version: str,
+    opsets: list[tuple[str, int]],
+    metadata_props: dict[str, str],
+    custom_domains: set[str],
+    tensor_count: int,
+    tensors: list[TensorInfo],
+    chat_templates: dict[str, str],
+    findings: list[Finding],
+) -> FormatReport:
+    """Assemble final FormatReport for an inspected ONNX ModelProto."""
+    meta: dict[str, Any] = {
+        "ir_version": ir_version,
+        "producer_name": producer_name,
+        "producer_version": producer_version,
+        "opsets": [{"domain": d, "version": v} for d, v in opsets],
+        "metadata_props": metadata_props,
+        "custom_domains": sorted(custom_domains),
+    }
+    return FormatReport(
+        path=label,
+        file_format="onnx",
+        format_version=f"ir{ir_version or 0}",
+        file_size=file_size,
+        header_end=file_size,
+        tensor_data_start=file_size,
+        declared_data_end=file_size,
+        trailing_bytes=0,
+        alignment=1,
+        tensor_count=tensor_count,
+        metadata_count=len(metadata_props),
+        metadata=meta,
+        tensors=tensors,
+        chat_templates=chat_templates,
+        findings=findings,
     )
