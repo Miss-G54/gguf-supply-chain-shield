@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from gguf_shield.benchmark import format_benchmark_text, run_red_polygon_benchmark
 from gguf_shield.fingerprint.logit_probe import capture_logit_fingerprint
 from gguf_shield.fingerprint.weight_profile import (
     WeightFingerprint,
@@ -354,4 +355,16 @@ def cmd_lockfile(args: argparse.Namespace) -> int:
         all_files=args.all_files,
     )
     write_output(format_lockfile(entries, fmt=args.format, source=args.from_hf or args.path), args.output)
+    return 0
+
+
+def cmd_benchmark(args: argparse.Namespace) -> int:
+    result = run_red_polygon_benchmark(categories=args.category)
+    if args.format == "json":
+        out = json.dumps(result.to_dict(), indent=2, ensure_ascii=False)
+    else:
+        out = format_benchmark_text(result)
+    write_output(out, args.output)
+    if result.tpr < args.min_tpr or result.fpr > args.max_fpr:
+        return 1
     return 0

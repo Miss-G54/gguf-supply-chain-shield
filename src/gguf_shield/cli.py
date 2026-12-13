@@ -7,6 +7,7 @@ from collections.abc import Sequence
 
 from gguf_shield import __version__
 from gguf_shield.cli_commands import (
+    cmd_benchmark,
     cmd_diff,
     cmd_fingerprint,
     cmd_inspect,
@@ -38,6 +39,7 @@ _HANDLERS = {
     "verify-repo": cmd_verify_repo,
     "inspect": cmd_inspect,
     "lockfile": cmd_lockfile,
+    "benchmark": cmd_benchmark,
 }
 
 
@@ -168,6 +170,22 @@ def _build_parser() -> argparse.ArgumentParser:
     p_lock.add_argument("--all-files", action="store_true", help="Include non-weight files when scanning dir/HF")
     p_lock.add_argument("--format", choices=("sha256sums", "json"), default="sha256sums")
     p_lock.add_argument("-o", "--output", default=None, help="Write lockfile to path instead of stdout")
+
+    # benchmark (Red Polygon synthetic backdoor & supply-chain benchmark)
+    p_bench = sub.add_parser(
+        "benchmark",
+        help="Run deterministic Red Polygon adversarial backdoor & supply-chain benchmark suite",
+    )
+    p_bench.add_argument("--format", choices=("text", "json"), default="text")
+    p_bench.add_argument(
+        "--category",
+        action="append",
+        default=None,
+        help="Filter surface category (gguf, safetensors, pickle, onnx, keras_numpy, remote_code)",
+    )
+    p_bench.add_argument("--min-tpr", type=float, default=1.0, help="Minimum required TPR (default: 1.0)")
+    p_bench.add_argument("--max-fpr", type=float, default=0.0, help="Maximum allowed FPR (default: 0.0)")
+    p_bench.add_argument("-o", "--output", default=None, help="Write benchmark report to file instead of stdout")
 
     return parser
 

@@ -92,7 +92,7 @@ def test_hf_generation_tag_still_audits_inner_ast_and_unclosed_syntax(
 
 
 def test_bundle_scanner_edge_cases(tmp_path: Path) -> None:
-    assert __version__ >= "0.3.1"
+    assert tuple(int(x) for x in __version__.split(".")) >= (0, 3, 1)
 
     with pytest.raises(FileNotFoundError):
         scan_bundle(tmp_path / "does_not_exist")

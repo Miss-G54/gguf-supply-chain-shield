@@ -46,6 +46,10 @@ from gguf_shield.analyzers.remote_code_resolver import (
 from gguf_shield.analyzers.remote_code_resolver import (
     resolve_target as _resolve_target,
 )
+from gguf_shield.analyzers.supply_chain_rules import (
+    audit_supply_chain_ast,
+    audit_trojan_source_bidi,
+)
 from gguf_shield.models import Finding, Severity
 
 _ENV_REFS = frozenset({"os.environ", "os.environb", "os.getenv", "posix.environ", "nt.environ"})
@@ -246,6 +250,7 @@ def _analyze_ast(source: str, location: str, add: Callable[[Finding], None]) -> 
         elif resolved in ("os.getenv", "os.environ.get", "os.environb.get"):
             has_env_access, env_line = True, lineno
 
+    audit_supply_chain_ast(tree, location, mod_aliases, sym_aliases, val_aliases, str_vars, add)
     if has_env_access and has_exec_or_net:
         add(Finding(
             rule_id="PYCODE-EXFIL-001", severity=Severity.CRITICAL, category="supply_chain_code",
@@ -267,6 +272,7 @@ def analyze_python_source(source: str, location: str = "custom.py") -> list[Find
             seen.add(key)
             findings.append(f)
 
+    audit_trojan_source_bidi(source, location, _add)
     coding_hit = detect_nonstandard_coding(source)
     if coding_hit is not None:
         raw_codec, decoded = coding_hit
