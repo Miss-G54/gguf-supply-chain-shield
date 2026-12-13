@@ -26,20 +26,46 @@ def normalize_sha256_digest(value: str) -> str:
     return norm
 
 
-def _lookup_json_digest(data: Any, target_name: str, target_str: str) -> str | None:
+_MAX_MANIFEST_BYTES = 16 * 1024 * 1024  # 16 MiB cap for hash manifests
+
+
+def _pick_unique_digest(matches: list[str], target_label: str, manifest_label: str) -> str | None:
+    if not matches:
+        return None
+    unique = list(dict.fromkeys(matches))
+    if len(unique) > 1:
+        raise ValueError(
+            f"Ambiguous/conflicting SHA-256 entries for {target_label!r} in {manifest_label} "
+            f"({len(unique)} distinct digests); pass an explicit relative path or deduplicate manifest."
+        )
+    return unique[0]
+
+
+def _lookup_json_digest(data: Any, target_name: str, target_str: str, manifest_label: str) -> str | None:
     if not isinstance(data, dict):
         raise ValueError("JSON hash manifest must be an object.")
 
-    mapping: dict[str, Any] = data["files"] if isinstance(data.get("files"), dict) else data
-    for candidate_key in (target_str, target_name):
-        if candidate_key in mapping and isinstance(mapping[candidate_key], str):
-            return normalize_sha256_digest(mapping[candidate_key])
+    has_files_map = isinstance(data.get("files"), dict)
+    mapping: dict[str, Any] = data["files"] if has_files_map else data
+    norm_target = target_str.replace("\\", "/").lstrip("./")
 
+    exact_matches: list[str] = []
+    basename_matches: list[str] = []
     for key, val in mapping.items():
-        if isinstance(key, str) and isinstance(val, str) and Path(key).name == target_name:
-            return normalize_sha256_digest(val)
+        if not isinstance(key, str) or not isinstance(val, str):
+            continue
+        norm_key = key.replace("\\", "/").lstrip("./")
+        if key == target_str or norm_key == norm_target:
+            exact_matches.append(normalize_sha256_digest(val))
+        elif Path(norm_key).name == target_name:
+            basename_matches.append(normalize_sha256_digest(val))
 
-    if isinstance(data.get("sha256"), str):
+    if exact_matches:
+        return _pick_unique_digest(exact_matches, target_str, manifest_label)
+    if basename_matches:
+        return _pick_unique_digest(basename_matches, target_name, manifest_label)
+
+    if not has_files_map and isinstance(data.get("sha256"), str):
         return normalize_sha256_digest(data["sha256"])
     return None
 
@@ -49,35 +75,53 @@ def resolve_manifest_sha256(manifest_path: str | Path, model_path: str | Path) -
     mpath = Path(manifest_path)
     if not mpath.is_file():
         raise FileNotFoundError(f"Hash manifest not found: {mpath}")
+    if mpath.stat().st_size > _MAX_MANIFEST_BYTES:
+        raise ValueError(f"Hash manifest exceeds {_MAX_MANIFEST_BYTES} bytes cap: {mpath}")
 
     target = Path(model_path)
     target_name = target.name
     target_str = str(target)
+    norm_target = target_str.replace("\\", "/").lstrip("./")
     text = mpath.read_text(encoding="utf-8")
     stripped = text.lstrip()
 
     if mpath.suffix.lower() == ".json" or stripped.startswith("{"):
-        data = json.loads(text)
-        found = _lookup_json_digest(data, target_name, target_str)
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Invalid JSON hash manifest {mpath}: {exc}") from exc
+        found = _lookup_json_digest(data, target_name, target_str, str(mpath))
         if found is not None:
             return found
         raise ValueError(f"No SHA-256 entry matching {target_name!r} found in JSON manifest {mpath}.")
 
+    exact_matches: list[str] = []
+    basename_matches: list[str] = []
     for line in text.splitlines():
         entry = line.strip()
         if not entry or entry.startswith("#"):
             continue
         m_gnu = _GNU_LINE_RE.match(entry)
         if m_gnu:
-            digest_raw, rel_name = m_gnu.group(1), m_gnu.group(2).strip().lstrip("./")
-            if rel_name == target_str or Path(rel_name).name == target_name:
-                return normalize_sha256_digest(digest_raw)
-            continue
-        m_bsd = _BSD_LINE_RE.match(entry)
-        if m_bsd:
-            rel_name, digest_raw = m_bsd.group(1).strip().lstrip("./"), m_bsd.group(2)
-            if rel_name == target_str or Path(rel_name).name == target_name:
-                return normalize_sha256_digest(digest_raw)
+            digest_raw, rel_name = m_gnu.group(1), m_gnu.group(2).strip().replace("\\", "/").lstrip("./")
+        else:
+            m_bsd = _BSD_LINE_RE.match(entry)
+            if not m_bsd:
+                continue
+            rel_name, digest_raw = m_bsd.group(1).strip().replace("\\", "/").lstrip("./"), m_bsd.group(2)
+        if rel_name == target_str or rel_name == norm_target:
+            exact_matches.append(normalize_sha256_digest(digest_raw))
+        elif Path(rel_name).name == target_name:
+            basename_matches.append(normalize_sha256_digest(digest_raw))
+
+    if exact_matches:
+        picked = _pick_unique_digest(exact_matches, target_str, str(mpath))
+        if picked is not None:
+            return picked
+    if basename_matches:
+        picked = _pick_unique_digest(basename_matches, target_name, str(mpath))
+        if picked is not None:
+            return picked
 
     raise ValueError(f"No SHA-256 entry matching {target_name!r} found in checksum manifest {mpath}.")
 

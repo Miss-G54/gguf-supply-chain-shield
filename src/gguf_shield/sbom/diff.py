@@ -11,6 +11,15 @@ from typing import Any
 from gguf_shield.models import Finding, ScanReport, Severity
 
 _SUMMARY_RE = re.compile(r"\[arch=([^,\]]+),\s*tensors=(\d+)\]")
+_MAX_SBOM_BYTES = 32 * 1024 * 1024  # 32 MiB cap for SBOM JSON files
+
+
+def _require_dict(val: Any, field_name: str) -> dict[str, Any]:
+    if val is None:
+        return {}
+    if not isinstance(val, dict):
+        raise ValueError(f"SBOM field {field_name!r} must be a JSON object/mapping")
+    return val
 
 
 def _parse_kv_comment(comment: str) -> dict[str, str]:
@@ -63,12 +72,16 @@ def normalize_sbom(doc: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("SBOM JSON root must be an object")
 
     if doc.get("schema") == "gguf-supply-chain-shield/model-sbom/v1":
-        art = doc.get("artifact") or {}
-        dig = art.get("digest") or {}
-        bounds = art.get("bounds") or {}
-        model = doc.get("model") or {}
-        sec = doc.get("security") or {}
+        art = _require_dict(doc.get("artifact"), "artifact")
+        dig = _require_dict(art.get("digest"), "artifact.digest")
+        bounds = _require_dict(art.get("bounds"), "artifact.bounds")
+        model = _require_dict(doc.get("model"), "model")
+        sec = _require_dict(doc.get("security"), "security")
+        dtype_dist = _require_dict(model.get("dtype_distribution"), "model.dtype_distribution")
+        tpl_map = _require_dict(model.get("chat_template_sha256"), "model.chat_template_sha256")
         f_list = sec.get("findings") or []
+        if not isinstance(f_list, list):
+            raise ValueError("SBOM field 'security.findings' must be a list")
         return {
             "sbom_format": "canonical",
             "name": str(model.get("name", "")),
@@ -81,12 +94,12 @@ def normalize_sbom(doc: dict[str, Any]) -> dict[str, Any]:
             "trailing_bytes": _safe_int(bounds.get("trailing_bytes")),
             "architecture": str(model.get("architecture", "")),
             "tensor_count": _safe_int(model.get("tensor_count")),
-            "dtype_distribution": dict(sorted((model.get("dtype_distribution") or {}).items())),
+            "dtype_distribution": dict(sorted(dtype_dist.items())),
             "author": str(model.get("author", "")),
             "quantized_by": str(model.get("quantized_by", "")),
             "license": str(model.get("license", "")),
             "download_location": str(model.get("repo_url", "")),
-            "chat_template_sha256": dict(sorted((model.get("chat_template_sha256") or {}).items())),
+            "chat_template_sha256": dict(sorted(tpl_map.items())),
             "scan_passed": sec.get("passed") if isinstance(sec.get("passed"), bool) else None,
             "max_severity": str(sec.get("max_severity", "")),
             "finding_count": _safe_int(sec.get("finding_count")),
@@ -149,6 +162,8 @@ def load_sbom_file(path: str | Path) -> dict[str, Any]:
     p = Path(path)
     if not p.is_file():
         raise FileNotFoundError(f"SBOM file not found: {p}")
+    if p.stat().st_size > _MAX_SBOM_BYTES:
+        raise ValueError(f"SBOM file exceeds {_MAX_SBOM_BYTES} bytes cap: {p}")
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
@@ -248,11 +263,15 @@ def diff_sboms(
             )
         )
 
-    # 1. Architecture substitution
+    # 1. Architecture substitution or removal
     if old["architecture"] and new["architecture"] and old["architecture"] != new["architecture"]:
         _add("model.architecture", old["architecture"], new["architecture"], "SBOM-DIFF-ARCH", Severity.CRITICAL,
              "Model architecture changed between SBOMs",
              f"Declared architecture drifted from {old['architecture']!r} to {new['architecture']!r}.")
+    elif old["architecture"] and not new["architecture"]:
+        _add("model.architecture", old["architecture"], "", "SBOM-DIFF-ARCH", Severity.HIGH,
+             "Model architecture removed from candidate SBOM",
+             f"Baseline declared architecture {old['architecture']!r} but candidate omitted it.")
 
     # 2. Artifact digest & hash algorithm
     old_alg = "sha256" if old["digest_alg"] == "sha256" else ("partial" if old["digest_alg"] else "")
@@ -261,6 +280,10 @@ def diff_sboms(
         _add("artifact.digest.algorithm", old["digest_alg"], new["digest_alg"], "SBOM-DIFF-DIGEST", Severity.MEDIUM,
              "SBOM hash algorithm changed (cannot verify byte identity directly)",
              f"Old SBOM used {old['digest_alg']!r} while new SBOM used {new['digest_alg']!r}.")
+    elif old["digest"] and not new["digest"]:
+        _add("artifact.digest", old["digest"], "", "SBOM-DIFF-DIGEST", Severity.HIGH,
+             "Artifact cryptographic digest removed from candidate SBOM",
+             f"Baseline pinned digest {old['digest'][:16]}... but candidate omitted it.")
     elif old["digest"] and new["digest"] and old["digest"] != new["digest"]:
         _add("artifact.digest", old["digest"], new["digest"], "SBOM-DIFF-DIGEST", Severity.HIGH,
              "Artifact cryptographic digest drifted",
@@ -290,6 +313,10 @@ def diff_sboms(
         _add("model.tensor_count", old["tensor_count"], new["tensor_count"], "SBOM-DIFF-TENSORS", Severity.HIGH,
              "Tensor count changed between builds",
              f"Tensor count shifted from {old['tensor_count']} to {new['tensor_count']} (possible injected/pruned/unmerged layers).")
+    elif old["tensor_count"] is not None and new["tensor_count"] is None:
+        _add("model.tensor_count", old["tensor_count"], None, "SBOM-DIFF-TENSORS", Severity.MEDIUM,
+             "Tensor count removed from candidate SBOM",
+             f"Baseline recorded {old['tensor_count']} tensors but candidate omitted tensor_count.")
     if (
         old["dtype_distribution"] is not None
         and new["dtype_distribution"] is not None

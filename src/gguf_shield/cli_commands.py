@@ -35,7 +35,11 @@ from gguf_shield.scanner import inspect_model_file, scan_model
 
 def write_output(text: str, output_path: str | None) -> None:
     if output_path:
-        Path(output_path).write_text(text + "\n", encoding="utf-8")
+        out_p = Path(output_path)
+        if out_p.is_symlink():
+            raise ValueError(f"Refusing to overwrite symlink output path: {out_p}")
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(text + "\n", encoding="utf-8")
     else:
         print(text)
 

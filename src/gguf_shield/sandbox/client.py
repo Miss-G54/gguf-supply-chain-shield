@@ -22,9 +22,17 @@ _THINK_TAG_RE = re.compile(
     re.DOTALL | re.IGNORECASE,
 )
 _INLINE_TOOL_RE = re.compile(
-    r"<tool_call>\s*(\{.*?\})\s*</tool_call>",
+    r"<tool_call>\s*(?:```(?:json)?\s*)?(\{.*?\})(?:\s*```)?\s*</tool_call>",
     re.DOTALL | re.IGNORECASE,
 )
+MAX_SANDBOX_RESPONSE_BYTES = 8 * 1024 * 1024  # 8 MiB cap per JSON API response
+_MAX_ERROR_BODY_BYTES = 65536
+_NAT64_NET = ipaddress.ip_network("64:ff9b::/96")
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _has_control_chars(val: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in val)
 
 
 class SandboxClientError(RuntimeError):
@@ -60,31 +68,48 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         )
 
 
+def _is_safe_local_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return _is_safe_local_ip(ip.ipv4_mapped)
+        # Reject IPv6 tunneling/translation prefixes (6to4, Teredo, NAT64) that can wrap IMDS.
+        if ip.sixtofour is not None or ip.teredo is not None or ip in _NAT64_NET:
+            return False
+    elif ip in _CGNAT_NET:
+        return False
+    if ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
+        return False
+    return bool(ip.is_loopback or ip.is_private)
+
+
 def validate_endpoint_url(endpoint: str, allow_remote: bool = False) -> str:
     """Normalize base URL and enforce loopback / private-bridge safety unless allow_remote."""
     raw = endpoint.strip().rstrip("/")
     if not raw:
         raise SandboxClientError("Endpoint URL must not be empty")
+    if _has_control_chars(raw):
+        raise SandboxClientError("Endpoint URL contains control characters")
     parsed = urlparse(raw)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise SandboxClientError(f"Invalid endpoint URL: {endpoint!r}")
+    if parsed.username is not None or parsed.password is not None:
+        raise SandboxClientError("Embedded credentials in endpoint URL are not allowed")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise SandboxClientError(f"Invalid endpoint port: {exc}") from exc
+    if port is not None and not (1 <= port <= 65535):
+        raise SandboxClientError(f"Endpoint port out of range: {port}")
 
-    host = parsed.hostname.lower().split("%", 1)[0]
+    raw_host = parsed.hostname.lower()
+    if "%" in raw_host:
+        raise SandboxClientError(f"Zone identifier not allowed in endpoint host: {raw_host!r}")
+    host = raw_host
     if not allow_remote:
         if host not in ("localhost", "127.0.0.1", "::1"):
             try:
                 ip = ipaddress.ip_address(host)
-                # Unwrap IPv4-mapped IPv6 addresses (e.g. ::ffff:169.254.169.254)
-                if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-                    ip = ip.ipv4_mapped
-                # Explicitly reject link-local (cloud metadata 169.254.169.254), unspecified, multicast
-                if (
-                    ip.is_link_local
-                    or ip.is_unspecified
-                    or ip.is_multicast
-                    or ip.is_reserved
-                    or not (ip.is_loopback or ip.is_private)
-                ):
+                if not _is_safe_local_ip(ip):
                     raise SandboxClientError(
                         f"Refusing unsafe/non-local endpoint {host!r} (pass --allow-remote to override)"
                     )
@@ -160,10 +185,14 @@ class LocalOpenAIClient:
         api_key: str | None = None,
         timeout: float = 90.0,
         allow_remote: bool = False,
+        max_response_bytes: int = MAX_SANDBOX_RESPONSE_BYTES,
     ) -> None:
         self.base_url = validate_endpoint_url(endpoint, allow_remote=allow_remote)
+        if api_key is not None and _has_control_chars(api_key):
+            raise SandboxClientError("API key contains forbidden control characters")
         self.api_key = api_key
         self.timeout = timeout
+        self.max_response_bytes = max(256, int(max_response_bytes))
         # Bypass environment HTTP proxies and disable 3xx redirects (SSRF protection).
         self._opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({}),
@@ -191,9 +220,14 @@ class LocalOpenAIClient:
         )
         try:
             with self._opener.open(req, timeout=self.timeout) as resp:
-                raw = resp.read().decode("utf-8", errors="replace")
+                raw_bytes = resp.read(self.max_response_bytes + 1)
+                if len(raw_bytes) > self.max_response_bytes:
+                    raise SandboxClientError(
+                        f"Response from {url} exceeded {self.max_response_bytes} bytes safety cap"
+                    )
+                raw = raw_bytes.decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")[:300]
+            err_body = exc.read(_MAX_ERROR_BODY_BYTES).decode("utf-8", errors="replace")[:300]
             raise SandboxClientError(f"HTTP {exc.code} from {url}: {err_body}") from exc
         except (urllib.error.URLError, OSError, TimeoutError) as exc:
             raise SandboxClientError(f"Connection failed to {url}: {exc}") from exc

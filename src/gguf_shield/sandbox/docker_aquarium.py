@@ -8,6 +8,7 @@ guarantees cleanup of both container and network on exit.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 import secrets
@@ -59,10 +60,10 @@ def build_docker_run_args(
         raise DockerAquariumError(f"Invalid Docker image reference: {image!r}")
     if not _MEM_LIMIT_RE.fullmatch(memory_limit):
         raise DockerAquariumError(f"Invalid Docker memory limit: {memory_limit!r}")
-    if ctx_size < 128 or ctx_size > 1_048_576:
-        raise DockerAquariumError(f"Invalid ctx_size {ctx_size}; expected 128..1048576")
-    if threads < 1 or threads > 256:
-        raise DockerAquariumError(f"Invalid threads {threads}; expected 1..256")
+    if isinstance(ctx_size, bool) or not isinstance(ctx_size, int) or ctx_size < 128 or ctx_size > 1_048_576:
+        raise DockerAquariumError(f"Invalid ctx_size {ctx_size!r}; expected 128..1048576")
+    if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1 or threads > 256:
+        raise DockerAquariumError(f"Invalid threads {threads!r}; expected 1..256")
 
     abs_model = model_path.resolve(strict=True)
     st = abs_model.stat()
@@ -85,6 +86,7 @@ def build_docker_run_args(
         "gguf-shield.managed=true",
         "--network",
         network_name,
+        "--ipc=none",
         "--read-only",
         "--tmpfs",
         "/tmp:rw,noexec,nosuid,size=64m",
@@ -94,6 +96,8 @@ def build_docker_run_args(
         "--pids-limit",
         "64",
         "--memory",
+        memory_limit,
+        "--memory-swap",
         memory_limit,
         "--mount",
         f"type=bind,src={model_str},dst=/models/target.gguf,readonly",
@@ -155,6 +159,7 @@ class DockerAquarium:
                 check=True,
                 capture_output=True,
                 text=True,
+                timeout=30.0,
             )
             self._network_created = True
             self._verify_internal_network()
@@ -170,12 +175,13 @@ class DockerAquarium:
                 threads=self.threads,
                 enable_jinja=self.enable_jinja,
             )
-            proc = subprocess.run(run_cmd, check=True, capture_output=True, text=True)
+            proc = subprocess.run(run_cmd, check=True, capture_output=True, text=True, timeout=60.0)
             self._container_id = proc.stdout.strip()
 
             ip = self._inspect_container_ip()
-            self.endpoint_url = f"http://{ip}:8080/v1"
-            self._wait_until_ready(f"http://{ip}:8080/v1/models")
+            host_part = f"[{ip}]" if ":" in ip else ip
+            self.endpoint_url = f"http://{host_part}:8080/v1"
+            self._wait_until_ready(f"http://{host_part}:8080/v1/models")
             return self.endpoint_url
         except Exception as exc:
             self._cleanup()
@@ -188,6 +194,7 @@ class DockerAquarium:
         out = subprocess.check_output(
             [self._docker_bin, "network", "inspect", self.network_name],
             text=True,
+            timeout=15.0,
         )
         net_data = json.loads(out)
         if not net_data or net_data[0].get("Internal") is not True:
@@ -200,13 +207,18 @@ class DockerAquarium:
         out = subprocess.check_output(
             [self._docker_bin, "inspect", self._container_id],
             text=True,
+            timeout=15.0,
         )
         data = json.loads(out)
         nets = data[0]["NetworkSettings"]["Networks"]
-        ip = nets.get(self.network_name, {}).get("IPAddress", "")
+        ip = str(nets.get(self.network_name, {}).get("IPAddress", "")).strip()
         if not ip:
             raise DockerAquariumError("Container did not receive an internal bridge IP address")
-        return str(ip)
+        try:
+            ipaddress.ip_address(ip)
+        except ValueError as exc:
+            raise DockerAquariumError(f"Container reported invalid IP address: {ip!r}") from exc
+        return ip
 
     def _wait_until_ready(self, models_url: str) -> None:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -219,12 +231,14 @@ class DockerAquarium:
                     [self._docker_bin, "inspect", "-f", "{{.State.Running}}", self._container_id],
                     capture_output=True,
                     text=True,
+                    timeout=10.0,
                 )
                 if st.returncode != 0 or st.stdout.strip() != "true":
                     logs = subprocess.run(
                         [self._docker_bin, "logs", "--tail", "20", self._container_id],
                         capture_output=True,
                         text=True,
+                        timeout=10.0,
                     )
                     raise DockerAquariumError(
                         f"Aquarium container exited early: {(logs.stderr or logs.stdout)[-300:]}"
@@ -246,6 +260,7 @@ class DockerAquarium:
                 [self._docker_bin, "rm", "-f", self._container_id],
                 capture_output=True,
                 text=True,
+                timeout=15.0,
             )
             self._container_id = None
         if self._network_created and self._docker_bin:
@@ -253,6 +268,7 @@ class DockerAquarium:
                 [self._docker_bin, "network", "rm", self.network_name],
                 capture_output=True,
                 text=True,
+                timeout=15.0,
             )
             self._network_created = False
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -56,9 +57,19 @@ def generate_lockfile(
         digest, size = compute_file_sha256(root, fast_hash=False)
         return [LockEntry(path=root.name, sha256=digest, size=size)]
 
-    files = sorted(
-        p for p in root.rglob("*") if p.is_file() and (all_files or _is_model_weight(p))
-    )
+    root_resolved = root.resolve()
+    files: list[Path] = []
+    for p in sorted(root.rglob("*")):
+        if not (all_files or _is_model_weight(p)):
+            continue
+        try:
+            resolved = p.resolve(strict=True)
+            resolved.relative_to(root_resolved)
+            st = resolved.stat()
+        except (OSError, ValueError):
+            continue
+        if stat.S_ISREG(st.st_mode):
+            files.append(p)
     if not files:
         raise ValueError(f"No model weight files (.gguf/.safetensors) found under {root}.")
 
