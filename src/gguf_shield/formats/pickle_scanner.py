@@ -1,8 +1,8 @@
 """Zero-execution static Pickle & PyTorch archive bytecode scanner.
 
 Uses Python stdlib `pickletools.genops()` and `zipfile` ONLY — never imports or
-unpickles untrusted weights. Supports raw multi-stream pickles (protocols 0..5)
-and ZIP-wrapped PyTorch checkpoints (`.pt`, `.pth`, `.bin`, `.ckpt`).
+unpickles untrusted weights. Supports raw multi-stream pickles (protocols 0..5),
+prepended pickle+ZIP polyglots, and ZIP-wrapped PyTorch/TorchScript checkpoints.
 """
 from __future__ import annotations
 
@@ -12,47 +12,25 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+from gguf_shield.formats.pickle_rules import classify_global
+from gguf_shield.formats.pickle_zip import (
+    MAX_PKL_MEMBER_BYTES,
+    MAX_ZIP_MEMBERS,
+    MAX_ZIP_RATIO,
+    inspect_zip_archive,
+    is_unsafe_zip_member,
+    is_zip_with_pickle,
+)
 from gguf_shield.models import Finding, FormatReport, Severity
 
 PICKLE_EXTENSIONS = frozenset({".pkl", ".pickle", ".pt", ".pth", ".bin", ".ckpt", ".joblib", ".dill"})
 _STRICT_PICKLE_EXTS = frozenset({".pkl", ".pickle", ".pt", ".pth", ".ckpt", ".joblib", ".dill"})
-_MAX_PKL_MEMBER_BYTES = 32 * 1024 * 1024
-_MAX_ZIP_MEMBERS = 2048
-_MAX_ZIP_RATIO = 100.0
 _MAX_FINDINGS_PER_FILE = 64
+_DEFAULT_MAX_OPCODES = 500_000
 
 _MARK = object()
 _UNKNOWN = object()
 
-_EXEC_EXACT = frozenset({
-    "os.system", "os.popen", "posix.system", "posix.popen", "nt.system", "nt.popen",
-    "builtins.eval", "builtins.exec", "builtins.compile", "builtins.__import__",
-    "__builtin__.eval", "__builtin__.exec", "__builtin__.compile", "__builtin__.__import__",
-    "importlib.import_module", "pty.spawn", "shutil.rmtree", "webbrowser.open", "pip.main",
-    "torch.hub.load", "torch.load", "torch.serialization._load", "torch.storage._load_from_bytes",
-    "marshal.loads", "types.FunctionType", "types.CodeType",
-    "pickle.loads", "pickle.load", "_pickle.loads", "_pickle.load",
-    "dill.loads", "dill.load", "cloudpickle.loads", "joblib.load",
-    "timeit.timeit", "doctest.debug_script", "pdb.run", "pdb.runctx", "pdb.runcall",
-    "profile.run", "profile.runctx", "cProfile.run", "cProfile.runctx",
-    "code.InteractiveInterpreter", "code.InteractiveConsole", "code.compile_command",
-    "uuid._get_command_stdout",
-})
-_EXEC_PREFIXES = (
-    "subprocess.", "_posixsubprocess.", "runpy.", "commands.", "ctypes.", "_ctypes.", "cffi.",
-    "os.exec", "os.spawn", "os.fork", "posix.exec", "posix.spawn", "pip._internal.",
-    "asyncio.create_subprocess", "multiprocessing.", "bdb.",
-)
-_NET_PREFIXES = (
-    "socket.", "urllib.", "http.client.", "requests.", "httpx.", "aiohttp.",
-    "ftplib.", "smtplib.", "xmlrpc.", "ssl.",
-)
-_OBF_EXACT = frozenset({
-    "builtins.getattr", "__builtin__.getattr",
-    "operator.attrgetter", "operator.methodcaller",
-    "_operator.attrgetter", "_operator.methodcaller",
-    "sys.modules", "sys._getframe", "gc.get_objects",
-})
 _STR_OPS = frozenset({
     "SHORT_BINUNICODE", "BINUNICODE", "BINUNICODE8", "UNICODE", "STRING",
     "SHORT_BINSTRING", "BINSTRING",
@@ -63,15 +41,10 @@ _PUSH_UNKNOWN_OPS = frozenset({
     "EMPTY_TUPLE", "EMPTY_LIST", "EMPTY_DICT", "EMPTY_SET", "EMPTY_FROZENSET", "PERSID",
 })
 
-
-def _is_zip_with_pickle(path: Path) -> bool:
-    if not zipfile.is_zipfile(path):
-        return False
-    try:
-        with zipfile.ZipFile(path, "r") as zf:
-            return any(n.lower().endswith(".pkl") for n in zf.namelist()[:_MAX_ZIP_MEMBERS])
-    except (OSError, zipfile.BadZipFile):
-        return False
+_MAX_PKL_MEMBER_BYTES = MAX_PKL_MEMBER_BYTES
+_MAX_ZIP_MEMBERS = MAX_ZIP_MEMBERS
+_MAX_ZIP_RATIO = MAX_ZIP_RATIO
+_is_unsafe_zip_member = is_unsafe_zip_member
 
 
 def is_pickle_artifact(path: Path) -> bool:
@@ -81,7 +54,7 @@ def is_pickle_artifact(path: Path) -> bool:
         return True
     if suffix != ".bin":
         return False
-    if _is_zip_with_pickle(path):
+    if is_zip_with_pickle(path):
         return True
     try:
         with path.open("rb") as fh:
@@ -99,44 +72,6 @@ def is_pickle_artifact(path: Path) -> bool:
     return False
 
 
-def _classify_global(module: str, name: str, loc: str) -> Finding | None:
-    fqn = f"{module}.{name}"
-    if fqn in _EXEC_EXACT or any(fqn.startswith(p) for p in _EXEC_PREFIXES):
-        return Finding(
-            rule_id="PKL-EXEC-001",
-            severity=Severity.CRITICAL,
-            category="pickle_rce",
-            title=f"Arbitrary code execution global in pickle ({fqn})",
-            message=f"Pickle stream imports dangerous callable `{fqn}`, enabling RCE on `pickle.load`/`torch.load`.",
-            location=loc,
-            evidence=fqn,
-            remediation="Do not load this file with pickle/torch.load; convert trusted weights to Safetensors or GGUF.",
-        )
-    if any(fqn.startswith(p) for p in _NET_PREFIXES):
-        return Finding(
-            rule_id="PKL-NET-001",
-            severity=Severity.CRITICAL,
-            category="pickle_network",
-            title=f"Network egress global in pickle ({fqn})",
-            message=f"Pickle stream imports network primitive `{fqn}`, indicating potential exfiltration or C2 dropper.",
-            location=loc,
-            evidence=fqn,
-            remediation="Quarantine this artifact and reject pickle weights that invoke network modules.",
-        )
-    if fqn in _OBF_EXACT:
-        return Finding(
-            rule_id="PKL-OBF-001",
-            severity=Severity.CRITICAL,
-            category="pickle_obfuscation",
-            title=f"Dynamic attribute/gadget resolution in pickle ({fqn})",
-            message=f"Pickle stream imports `{fqn}`, commonly used to bypass static global allowlists via gadget chaining.",
-            location=loc,
-            evidence=fqn,
-            remediation="Reject obfuscated pickle streams and prefer Safetensors/GGUF weight formats.",
-        )
-    return None
-
-
 def _pop_to_mark(stack: list[Any]) -> None:
     while stack:
         if stack.pop() is _MARK:
@@ -146,6 +81,8 @@ def _pop_to_mark(stack: list[Any]) -> None:
 def _scan_pickle_bytes(
     data: bytes,
     location_prefix: str,
+    *,
+    max_opcodes: int = _DEFAULT_MAX_OPCODES,
 ) -> tuple[list[Finding], list[str], int, int]:
     """Statically emulate pickle stack/memo across all concatenated streams."""
     findings: list[Finding] = []
@@ -156,6 +93,8 @@ def _scan_pickle_bytes(
     total_len = len(data)
     stream_count = 0
     max_proto = 0
+    op_count = 0
+    cap_hit = False
 
     def _add(f: Finding) -> None:
         key = (f.rule_id, f.evidence)
@@ -163,13 +102,31 @@ def _scan_pickle_bytes(
             seen_keys.add(key)
             findings.append(f)
 
-    while fh.tell() < total_len:
+    while fh.tell() < total_len and not cap_hit:
         start_pos = fh.tell()
         stack: list[Any] = []
         memo: dict[int, Any] = {}
         saw_stop = False
         try:
             for op, arg, pos in pickletools.genops(fh):
+                op_count += 1
+                if op_count > max_opcodes:
+                    cap_hit = True
+                    _add(
+                        Finding(
+                            rule_id="PKL-MALFORMED-001",
+                            severity=Severity.HIGH,
+                            category="binary_structure",
+                            title="Pickle opcode count exceeded safety cap",
+                            message=(
+                                f"Pickle stream exceeded safety opcode budget ({max_opcodes} opcodes); "
+                                "possible CPU DoS or obfuscated bytecode flood."
+                            ),
+                            location=f"{location_prefix}@0x{pos:x}",
+                            evidence=f"opcodes>{max_opcodes}",
+                        )
+                    )
+                    break
                 name = op.name
                 loc = f"{location_prefix}@0x{pos:x}"
                 if name == "PROTO" and isinstance(arg, int):
@@ -202,7 +159,7 @@ def _scan_pickle_bytes(
                         if fqn not in imported_seen:
                             imported_seen.add(fqn)
                             imported.append(fqn)
-                        hit = _classify_global(mod, sym, loc)
+                        hit = classify_global(mod, sym, loc)
                         if hit:
                             _add(hit)
                     if name == "INST":
@@ -216,7 +173,7 @@ def _scan_pickle_bytes(
                         if fqn not in imported_seen:
                             imported_seen.add(fqn)
                             imported.append(fqn)
-                        hit = _classify_global(mod, sym, loc)
+                        hit = classify_global(mod, sym, loc)
                         if hit:
                             _add(hit)
                     else:
@@ -288,6 +245,8 @@ def _scan_pickle_bytes(
                 )
             )
             break
+        if cap_hit:
+            break
         if not saw_stop:
             _add(
                 Finding(
@@ -307,13 +266,6 @@ def _scan_pickle_bytes(
     return findings, imported, stream_count, max_proto
 
 
-def _is_unsafe_zip_member(member: str) -> bool:
-    norm = member.replace("\\", "/")
-    if norm.startswith("/") or ".." in norm.split("/"):
-        return True
-    return len(norm) >= 2 and norm[1] == ":"
-
-
 def inspect_pickle(path: str | Path, *, display_location: str | None = None) -> FormatReport:
     """Inspect a raw pickle or ZIP-wrapped PyTorch checkpoint without executing any code."""
     file_path = Path(path)
@@ -322,88 +274,31 @@ def inspect_pickle(path: str | Path, *, display_location: str | None = None) -> 
     findings: list[Finding] = []
     imported_all: list[str] = []
     pickle_members: list[str] = []
-    stream_count = 0
-    max_proto = 0
     fmt = "pickle"
 
     if zipfile.is_zipfile(file_path):
         fmt = "pytorch-zip"
-        try:
-            with zipfile.ZipFile(file_path, "r") as zf:
-                infos = zf.infolist()
-                if len(infos) > _MAX_ZIP_MEMBERS:
-                    findings.append(
-                        Finding(
-                            rule_id="PKL-ZIP-BOMB",
-                            severity=Severity.HIGH,
-                            category="binary_structure",
-                            title="Excessive member count in PyTorch ZIP archive",
-                            message=f"{loc_label} contains {len(infos)} ZIP entries (cap: {_MAX_ZIP_MEMBERS}).",
-                            location=loc_label,
-                            evidence=f"members={len(infos)}",
-                        )
-                    )
-                    infos = infos[:_MAX_ZIP_MEMBERS]
-                for info in infos:
-                    if _is_unsafe_zip_member(info.filename):
-                        findings.append(
-                            Finding(
-                                rule_id="PKL-ZIP-SLIP",
-                                severity=Severity.CRITICAL,
-                                category="binary_structure",
-                                title="Path traversal entry inside PyTorch ZIP archive",
-                                message=f"ZIP member `{info.filename}` escapes extraction root.",
-                                location=f"{loc_label}:{info.filename}",
-                                evidence=info.filename[:120],
-                                remediation="Reject archives containing `..` or absolute member paths.",
-                            )
-                        )
-                    if not info.filename.lower().endswith(".pkl"):
-                        continue
-                    pickle_members.append(info.filename)
-                    ratio = (info.file_size / info.compress_size) if info.compress_size > 0 else 0.0
-                    if info.file_size > _MAX_PKL_MEMBER_BYTES or (
-                        info.file_size > 1_048_576 and ratio > _MAX_ZIP_RATIO
-                    ):
-                        findings.append(
-                            Finding(
-                                rule_id="PKL-ZIP-BOMB",
-                                severity=Severity.HIGH,
-                                category="binary_structure",
-                                title="Oversized or high-ratio pickle member in ZIP archive",
-                                message=(
-                                    f"Member `{info.filename}` expands to {info.file_size} bytes "
-                                    f"(ratio {ratio:.1f}x), exceeding safety limits."
-                                ),
-                                location=f"{loc_label}:{info.filename}",
-                                evidence=f"size={info.file_size},ratio={ratio:.1f}x",
-                            )
-                        )
-                        continue
-                    raw = zf.read(info)
-                    sub_f, sub_imp, sub_streams, sub_proto = _scan_pickle_bytes(
-                        raw, f"{loc_label}:{info.filename}"
-                    )
-                    findings.extend(sub_f)
-                    imported_all.extend(sub_imp)
-                    stream_count += sub_streams
-                    max_proto = max(max_proto, sub_proto)
-        except zipfile.BadZipFile as exc:
+        stream_count, max_proto = inspect_zip_archive(
+            file_path, loc_label, findings, imported_all, pickle_members, _scan_pickle_bytes
+        )
+    else:
+        if file_size > MAX_PKL_MEMBER_BYTES:
             findings.append(
                 Finding(
-                    rule_id="PKL-MALFORMED-001",
+                    rule_id="PKL-OVERSIZE-001",
                     severity=Severity.HIGH,
                     category="binary_structure",
-                    title="Corrupted PyTorch ZIP archive",
-                    message=str(exc),
+                    title=f"Oversized raw pickle truncated at 32 MiB scan cap ({loc_label})",
+                    message=(
+                        f"{loc_label} is {file_size} bytes (> {MAX_PKL_MEMBER_BYTES}); trailing "
+                        "bytes past the scan cap could hide secondary pickle streams."
+                    ),
                     location=loc_label,
-                    evidence=str(exc)[:120],
+                    evidence=f"size={file_size}",
                 )
             )
-    else:
-        if file_size > _MAX_PKL_MEMBER_BYTES:
             with file_path.open("rb") as fh:
-                raw = fh.read(_MAX_PKL_MEMBER_BYTES)
+                raw = fh.read(MAX_PKL_MEMBER_BYTES)
         else:
             raw = file_path.read_bytes()
         sub_f, sub_imp, stream_count, max_proto = _scan_pickle_bytes(raw, loc_label)
