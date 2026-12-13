@@ -95,6 +95,8 @@ class BoundedGGUFReader:
         self.fh = fh
         self.file_size = file_size
         self._array_work_items = 0
+        self.last_truncated_len: int = 0
+        self.last_array_heads: list[bytes] = []
 
     def _consume_array_work(self, count: int) -> None:
         self._array_work_items += count
@@ -162,6 +164,9 @@ class BoundedGGUFReader:
 
     def read_value(self, vtype: int, depth: int = 0) -> tuple[Any, bytes | None]:
         """Read a typed GGUF KV value; skips huge numeric/string arrays without allocating."""
+        if depth == 0:
+            self.last_truncated_len = 0
+            self.last_array_heads = []
         if vtype in SCALAR_FORMATS:
             fmt, size = SCALAR_FORMATS[vtype]
             return struct.unpack(fmt, self.read_exact(size))[0], None
@@ -169,6 +174,8 @@ class BoundedGGUFReader:
         if vtype == GGUF_TYPE_STRING:
             text, slen, head = self.read_string()
             if slen > MAX_STRING_STORE_BYTES:
+                if depth == 0:
+                    self.last_truncated_len = slen
                 return f"<truncated-string:{slen}-bytes>", head
             return text, head
 
@@ -202,7 +209,9 @@ class BoundedGGUFReader:
                 if arr_len <= 64:
                     items = []
                     for _ in range(arr_len):
-                        txt, _slen, _head = self.read_string(max_store=65_536)
+                        txt, _slen, elem_head = self.read_string(max_store=65_536)
+                        if elem_head:
+                            self.last_array_heads.append(elem_head)
                         items.append(txt)
                     return items, None
                 for _ in range(arr_len):

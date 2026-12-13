@@ -14,7 +14,7 @@ _UNRESOLVED = object()
 
 
 def _safe_percent_format(fmt: str, arg: Any) -> Any:
-    """Safely evaluate bounded Python % formatting on literal scalars / flat scalar lists only."""
+    """Safely evaluate bounded Python % formatting on literal scalars, lists, or flat scalar dicts."""
     if len(fmt) > 512:
         return _UNRESOLVED
     scalar_types = (str, int, float, bool)
@@ -23,6 +23,12 @@ def _safe_percent_format(fmt: str, arg: Any) -> Any:
             if not all(isinstance(item, scalar_types) for item in arg):
                 return _UNRESOLVED
             result = fmt % tuple(arg)
+        elif isinstance(arg, dict):
+            if "%(" not in fmt or not all(
+                isinstance(k, str) and isinstance(v, scalar_types) for k, v in arg.items()
+            ):
+                return _UNRESOLVED
+            result = fmt % arg
         elif isinstance(arg, scalar_types):
             result = fmt % arg
         else:
@@ -34,9 +40,19 @@ def _safe_percent_format(fmt: str, arg: Any) -> Any:
     return _UNRESOLVED
 
 
-def _safe_brace_format(fmt: str, args: list[Any]) -> Any:
-    """Safely fold positional `{}`/`{0}` str.format() on scalar args with zero attribute traversal."""
-    if len(fmt) > 512 or not all(isinstance(a, (str, int, float, bool)) for a in args):
+def _safe_brace_format(
+    fmt: str,
+    args: list[Any],
+    kwargs: dict[str, Any] | None = None,
+) -> Any:
+    """Safely fold positional/named `{}`/`{0}`/`{k}` str.format() on scalar args with zero traversal."""
+    scalar_types = (str, int, float, bool)
+    kw = kwargs or {}
+    if (
+        len(fmt) > 512
+        or not all(isinstance(a, scalar_types) for a in args)
+        or not all(isinstance(k, str) and isinstance(v, scalar_types) for k, v in kw.items())
+    ):
         return _UNRESOLVED
     try:
         parsed = list(string.Formatter().parse(fmt))
@@ -53,18 +69,24 @@ def _safe_brace_format(fmt: str, args: list[Any]) -> Any:
             out.append(lit)
         if field is None:
             continue
-        if spec or conv not in (None, "s", "r"):
+        if spec or conv not in (None, "s", "r") or "." in field or "[" in field:
             return _UNRESOLVED
         if field == "":
             idx = auto_idx
             auto_idx += 1
+            if idx < 0 or idx >= len(args):
+                return _UNRESOLVED
+            raw_val = args[idx]
         elif field.isdigit():
             idx = int(field)
+            if idx < 0 or idx >= len(args):
+                return _UNRESOLVED
+            raw_val = args[idx]
+        elif field in kw:
+            raw_val = kw[field]
         else:
             return _UNRESOLVED
-        if idx < 0 or idx >= len(args):
-            return _UNRESOLVED
-        piece = repr(args[idx]) if conv == "r" else str(args[idx])
+        piece = repr(raw_val) if conv == "r" else str(raw_val)
         total += len(piece)
         if total > MAX_FOLD_STRING_LEN:
             return _UNRESOLVED
@@ -231,13 +253,35 @@ def _fold_inner(node: nodes.Node | None, bindings: dict[str, Any], depth: int) -
             return base[node.attr]
         return _UNRESOLVED
 
-    if isinstance(node, nodes.Call) and isinstance(node.node, nodes.Getattr) and not node.kwargs:
+    if isinstance(node, nodes.Call) and isinstance(node.node, nodes.Getattr):
         recv = _fold_inner(node.node.node, bindings, depth + 1)
-        if isinstance(recv, str):
-            mname = node.node.attr
+        mname = node.node.attr
+        if isinstance(recv, dict) and mname == "get" and not node.kwargs and 1 <= len(node.args) <= 2:
             cargs = [_fold_inner(a, bindings, depth + 1) for a in node.args]
             if any(a is _UNRESOLVED for a in cargs):
                 return _UNRESOLVED
+            key = cargs[0]
+            if isinstance(key, (str, int, float, bool)):
+                if key in recv:
+                    return recv[key]
+                return cargs[1] if len(cargs) == 2 else None
+            return _UNRESOLVED
+        if isinstance(recv, str):
+            cargs = [_fold_inner(a, bindings, depth + 1) for a in node.args]
+            if any(a is _UNRESOLVED for a in cargs):
+                return _UNRESOLVED
+            if mname == "format":
+                ckwargs: dict[str, Any] = {}
+                for kw in node.kwargs:
+                    kv = _fold_inner(kw.value, bindings, depth + 1)
+                    if kv is _UNRESOLVED:
+                        return _UNRESOLVED
+                    ckwargs[kw.key] = kv
+                return _safe_brace_format(recv, cargs, ckwargs)
+            if node.kwargs:
+                return _UNRESOLVED
+            if mname == "format_map" and len(cargs) == 1 and isinstance(cargs[0], dict):
+                return _safe_brace_format(recv, [], cargs[0])
             if mname == "lower" and not cargs:
                 return recv.lower()
             if mname == "upper" and not cargs:
@@ -253,8 +297,6 @@ def _fold_inner(node: nodes.Node | None, bindings: dict[str, Any], depth: int) -
             if mname == "split" and (not cargs or (len(cargs) == 1 and isinstance(cargs[0], str))):
                 parts = recv.split(cargs[0]) if cargs else recv.split()
                 return parts if len(parts) <= MAX_FOLD_LIST_LEN else _UNRESOLVED
-            if mname == "format":
-                return _safe_brace_format(recv, cargs)
             if mname == "join" and len(cargs) == 1 and isinstance(cargs[0], (list, str)):
                 joined = recv.join(str(x) for x in cargs[0])
                 return joined if len(joined) <= MAX_FOLD_STRING_LEN else _UNRESOLVED

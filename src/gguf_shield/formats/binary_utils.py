@@ -77,8 +77,13 @@ def _match_exec_or_payload(
     """Scan a binary byte window for executable magics or suspicious command strings."""
     findings: list[Finding] = []
     stripped = sample.lstrip(b"\x00\r\n\t ")
+    head_win = sample[:4096]
+    stripped_win = stripped[:4096]
+    tail_win = sample[-4096:] if len(sample) > 4096 else b""
     for magic, label, severity in EXECUTABLE_MAGICS:
-        if stripped.startswith(magic) or (len(magic) >= 4 and magic in sample[:4096]):
+        if stripped.startswith(magic) or (
+            len(magic) >= 4 and (magic in head_win or magic in stripped_win or magic in tail_win)
+        ):
             findings.append(
                 Finding(
                     rule_id=f"{rule_prefix}-{tag}-EXEC",
@@ -138,6 +143,14 @@ def inspect_slack_gap(
     sample_len = min(byte_length, MAX_TAIL_SAMPLE_BYTES)
     fh.seek(start_offset)
     sample = fh.read(sample_len)
+    sample_offset = start_offset
+    if (not sample or all(b == 0 for b in sample)) and byte_length > MAX_TAIL_SAMPLE_BYTES:
+        tail_off = start_offset + byte_length - MAX_TAIL_SAMPLE_BYTES
+        fh.seek(tail_off)
+        tail_sample = fh.read(MAX_TAIL_SAMPLE_BYTES)
+        if tail_sample and not all(b == 0 for b in tail_sample):
+            sample = tail_sample
+            sample_offset = tail_off
     if not sample or all(b == 0 for b in sample):
         return []
 
@@ -145,14 +158,14 @@ def inspect_slack_gap(
     ent = shannon_entropy(sample)
     extra_meta: dict[str, int | str] = {
         "region": region,
-        "start_offset": start_offset,
+        "start_offset": sample_offset,
         "byte_length": byte_length,
         "nonzero_bytes": nonzero,
         "entropy": round(ent, 3),
     }
     matched = _match_exec_or_payload(
         sample,
-        start_offset,
+        sample_offset,
         byte_length,
         rule_prefix=rule_prefix,
         tag="SLACK",
@@ -173,14 +186,59 @@ def inspect_slack_gap(
             title=f"Unexpected non-zero data hidden in GGUF {region} slack",
             message=(
                 f"Found {nonzero}/{byte_length} non-zero bytes in GGUF {region} slack at offset "
-                f"0x{start_offset:x} (Shannon entropy={ent:.2f} bits/byte)."
+                f"0x{sample_offset:x} (Shannon entropy={ent:.2f} bits/byte)."
             ),
-            location=f"offset:0x{start_offset:x}",
+            location=f"offset:0x{sample_offset:x}",
             evidence=f"region={region}, bytes={byte_length}, nonzero={nonzero}, entropy={ent:.2f}, preview={stripped[:24]!r}",
             remediation="Verify file provenance; GGUF alignment/gap padding must be zero-filled.",
             metadata=extra_meta,
         )
     ]
+
+
+def inspect_trailing_exec_only(
+    fh: BinaryIO,
+    declared_eof: int,
+    file_size: int,
+    rule_prefix: str,
+) -> list[Finding]:
+    """Scan head & tail of unparsed trailing bytes strictly for executable magics / shell cradles."""
+    trailing = file_size - declared_eof
+    if trailing <= 0:
+        return []
+
+    sample_len = min(trailing, MAX_TAIL_SAMPLE_BYTES)
+    fh.seek(declared_eof)
+    head_sample = fh.read(sample_len)
+    extra = {"declared_eof": declared_eof, "trailing_bytes": trailing}
+    matched = _match_exec_or_payload(
+        head_sample,
+        declared_eof,
+        trailing,
+        rule_prefix=rule_prefix,
+        tag="EOF",
+        category="binary_eof",
+        region_desc="unverified trailing weight/EOF region",
+        extra_meta=extra,
+    )
+    if matched:
+        return matched
+
+    if trailing > MAX_TAIL_SAMPLE_BYTES:
+        tail_off = file_size - MAX_TAIL_SAMPLE_BYTES
+        fh.seek(tail_off)
+        tail_sample = fh.read(MAX_TAIL_SAMPLE_BYTES)
+        return _match_exec_or_payload(
+            tail_sample,
+            tail_off,
+            trailing,
+            rule_prefix=rule_prefix,
+            tag="EOF",
+            category="binary_eof",
+            region_desc="unverified trailing weight/EOF region",
+            extra_meta=extra,
+        )
+    return []
 
 
 def inspect_trailing_eof(
@@ -198,6 +256,12 @@ def inspect_trailing_eof(
     sample_len = min(trailing, MAX_TAIL_SAMPLE_BYTES)
     fh.seek(declared_eof)
     sample = fh.read(sample_len)
+    tail_sample: bytes | None = None
+    tail_off = declared_eof
+    if trailing > MAX_TAIL_SAMPLE_BYTES:
+        tail_off = file_size - MAX_TAIL_SAMPLE_BYTES
+        fh.seek(tail_off)
+        tail_sample = fh.read(MAX_TAIL_SAMPLE_BYTES)
 
     # Benign zero-padding within alignment slack is normal in serialized weight formats.
     if trailing <= alignment_slack and all(b == 0 for b in sample):
@@ -216,27 +280,47 @@ def inspect_trailing_eof(
     if matched:
         return matched
 
-    if all(b == 0 for b in sample):
-        # Large zero padding past slack is unusual but low severity unless huge.
-        if trailing > max(alignment_slack * 4, 4096):
-            return [
-                Finding(
-                    rule_id=f"{rule_prefix}-EOF-ZEROPAD",
-                    severity=Severity.LOW,
-                    category="binary_eof",
-                    title="Excessive zero-padding after declared tensor EOF",
-                    message=(
-                        f"File has {trailing} trailing bytes (first {sample_len} bytes are zero) "
-                        f"past declared EOF at 0x{declared_eof:x}."
-                    ),
-                    location=f"offset:0x{declared_eof:x}",
-                    evidence=f"trailing_bytes={trailing}",
-                )
-            ]
-        return []
+    if tail_sample is not None:
+        tail_matched = _match_exec_or_payload(
+            tail_sample,
+            tail_off,
+            trailing,
+            rule_prefix=rule_prefix,
+            tag="EOF",
+            category="binary_eof",
+            region_desc="declared tensor EOF tail",
+            extra_meta={"declared_eof": declared_eof, "trailing_bytes": trailing},
+        )
+        if tail_matched:
+            return tail_matched
 
-    ent = shannon_entropy(sample)
-    stripped = sample.lstrip(b"\x00\r\n\t ")
+    active_sample = sample
+    active_off = declared_eof
+    if all(b == 0 for b in sample):
+        if tail_sample is not None and not all(b == 0 for b in tail_sample):
+            active_sample = tail_sample
+            active_off = tail_off
+        else:
+            # Large zero padding past slack is unusual but low severity unless huge.
+            if trailing > max(alignment_slack * 4, 4096):
+                return [
+                    Finding(
+                        rule_id=f"{rule_prefix}-EOF-ZEROPAD",
+                        severity=Severity.LOW,
+                        category="binary_eof",
+                        title="Excessive zero-padding after declared tensor EOF",
+                        message=(
+                            f"File has {trailing} trailing bytes (first {sample_len} bytes are zero) "
+                            f"past declared EOF at 0x{declared_eof:x}."
+                        ),
+                        location=f"offset:0x{declared_eof:x}",
+                        evidence=f"trailing_bytes={trailing}",
+                    )
+                ]
+            return []
+
+    ent = shannon_entropy(active_sample)
+    stripped = active_sample.lstrip(b"\x00\r\n\t ")
     sev = Severity.HIGH if (trailing >= 64 or ent >= 5.5) else Severity.MEDIUM
     return [
         Finding(
@@ -246,9 +330,9 @@ def inspect_trailing_eof(
             title="Unexpected non-zero data appended past declared tensor EOF",
             message=(
                 f"Found {trailing} non-zero trailing bytes after declared EOF at offset "
-                f"0x{declared_eof:x} (Shannon entropy={ent:.2f} bits/byte)."
+                f"0x{active_off:x} (Shannon entropy={ent:.2f} bits/byte)."
             ),
-            location=f"offset:0x{declared_eof:x}",
+            location=f"offset:0x{active_off:x}",
             evidence=f"trailing_bytes={trailing}, entropy={ent:.2f}, preview={stripped[:24]!r}",
             remediation=(
                 "Verify file provenance and SHA-256 against the upstream publisher before loading."

@@ -23,6 +23,7 @@ _TRUSTED_PARENT_LIBS = frozenset({
 })
 _KNOWN_GGUF_ADAPTER_TYPES = frozenset({"lora", "control_vector", "alora"})
 _SHELL_META_RE = re.compile(r"[;&|`$<>]|\$\(|[\r\n]")
+_URI_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://|^(?:data|javascript):", re.IGNORECASE)
 _LORA_TENSOR_RE = re.compile(r"^(?P<base>.+?)\.(?P<side>lora_[ab])(?:\.weight)?$", re.IGNORECASE)
 _MAX_SAFE_RANK = 1024
 _MAX_SAFE_SCALE_RATIO = 32.0
@@ -46,14 +47,14 @@ def _check_base_model_ref(
         return
     norm = val.replace("\\", "/")
     low = val.lower()
-    if ".." in norm.split("/") or low.startswith(_SENSITIVE_ABS_PREFIXES):
+    if val.startswith(("\\\\", "//")) or ".." in norm.split("/") or low.startswith(_SENSITIVE_ABS_PREFIXES):
         findings.append(
             Finding(
                 rule_id="LORA-BASE-PATH",
                 severity=Severity.CRITICAL,
                 category="lora_adapter",
-                title="Path traversal or sensitive path in LoRA base model reference",
-                message=f"`{location}` points to suspicious local path {val!r}.",
+                title="Path traversal, UNC share, or sensitive path in LoRA base model reference",
+                message=f"`{location}` points to suspicious local/UNC path {val!r}.",
                 location=location,
                 evidence=val[:140],
                 remediation="Pin `base_model_name_or_path` to a verified Hugging Face repository ID or clean relative path.",
@@ -61,10 +62,10 @@ def _check_base_model_ref(
         )
         return
 
-    if low.startswith(("http://", "https://", "file://", "ftp://")):
+    if _URI_SCHEME_RE.match(val):
         parsed = urlparse(val)
         host = (parsed.hostname or "").lower()
-        if parsed.scheme != "https" or host not in _TRUSTED_HF_HOSTS:
+        if parsed.scheme.lower() != "https" or host not in _TRUSTED_HF_HOSTS:
             findings.append(
                 Finding(
                     rule_id="LORA-BASE-URL",
@@ -199,10 +200,20 @@ def audit_peft_adapter_config(
                     )
                 )
 
-    # 5. Hidden Unicode steganography / BiDi overrides in string fields
-    for k, v in sorted(data.items()):
-        if isinstance(v, str) and v:
-            scan_unicode_stego(v, f"{rel}:{k}", findings)
+    # 5. Hidden Unicode steganography / BiDi overrides across all nested string fields
+    def _walk_stego(obj: Any, loc: str, depth: int = 0) -> None:
+        if depth > 8:
+            return
+        if isinstance(obj, str) and obj:
+            scan_unicode_stego(obj, loc, findings)
+        elif isinstance(obj, dict):
+            for k, v in sorted(obj.items()):
+                _walk_stego(v, f"{loc}:{k}", depth + 1)
+        elif isinstance(obj, list):
+            for idx, item in enumerate(obj[:256]):
+                _walk_stego(item, f"{loc}[{idx}]", depth + 1)
+
+    _walk_stego(data, rel)
 
     return findings
 
@@ -253,47 +264,47 @@ def audit_gguf_adapter(
                 remediation="Verify whether unmerged adapter weights were intentionally bundled or silently injected.",
             )
         )
-        return findings
 
-    if adapter_type and adapter_type not in _KNOWN_GGUF_ADAPTER_TYPES:
-        findings.append(
-            Finding(
-                rule_id="LORA-GGUF-TYPE",
-                severity=Severity.MEDIUM,
-                category="lora_adapter",
-                title=f"Unrecognized GGUF adapter.type ({adapter_type!r})",
-                message=f"Expected one of {sorted(_KNOWN_GGUF_ADAPTER_TYPES)}, got {adapter_type!r}.",
-                location="metadata:adapter.type",
-                evidence=adapter_type[:64],
+    if declared_adapter:
+        if adapter_type and adapter_type not in _KNOWN_GGUF_ADAPTER_TYPES:
+            findings.append(
+                Finding(
+                    rule_id="LORA-GGUF-TYPE",
+                    severity=Severity.MEDIUM,
+                    category="lora_adapter",
+                    title=f"Unrecognized GGUF adapter.type ({adapter_type!r})",
+                    message=f"Expected one of {sorted(_KNOWN_GGUF_ADAPTER_TYPES)}, got {adapter_type!r}.",
+                    location="metadata:adapter.type",
+                    evidence=adapter_type[:64],
+                )
             )
-        )
 
-    if not str(md.get("general.architecture", "")).strip():
-        findings.append(
-            Finding(
-                rule_id="LORA-GGUF-ARCH",
-                severity=Severity.LOW,
-                category="lora_adapter",
-                title="GGUF adapter missing general.architecture metadata",
-                message="Adapter does not declare a target `general.architecture`.",
-                location="metadata:general.architecture",
+        if not str(md.get("general.architecture", "")).strip():
+            findings.append(
+                Finding(
+                    rule_id="LORA-GGUF-ARCH",
+                    severity=Severity.LOW,
+                    category="lora_adapter",
+                    title="GGUF adapter missing general.architecture metadata",
+                    message="Adapter does not declare a target `general.architecture`.",
+                    location="metadata:general.architecture",
+                )
             )
-        )
 
-    orphans = sorted(set(lora_a) ^ set(lora_b))
-    if orphans:
-        findings.append(
-            Finding(
-                rule_id="LORA-GGUF-PAIR",
-                severity=Severity.MEDIUM,
-                category="lora_adapter",
-                title="Unpaired LoRA A/B tensors in GGUF adapter",
-                message=f"Found {len(orphans)} tensor(s) missing their lora_a/lora_b counterpart.",
-                location="tensors",
-                evidence=", ".join(orphans[:5]),
-                remediation="Reject malformed or truncated LoRA GGUF adapters with unpaired projections.",
+        orphans = sorted(set(lora_a) ^ set(lora_b))
+        if orphans:
+            findings.append(
+                Finding(
+                    rule_id="LORA-GGUF-PAIR",
+                    severity=Severity.MEDIUM,
+                    category="lora_adapter",
+                    title="Unpaired LoRA A/B tensors in GGUF adapter",
+                    message=f"Found {len(orphans)} tensor(s) missing their lora_a/lora_b counterpart.",
+                    location="tensors",
+                    evidence=", ".join(orphans[:5]),
+                    remediation="Reject malformed or truncated LoRA GGUF adapters with unpaired projections.",
+                )
             )
-        )
 
     alpha = md.get("adapter.lora.alpha")
     if isinstance(alpha, (int, float)) and not isinstance(alpha, bool):

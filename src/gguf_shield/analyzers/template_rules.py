@@ -1,12 +1,17 @@
 """Constants, lexical/Unicode threat rules, and payload scanners for `chat_template` analysis."""
 from __future__ import annotations
 
-import base64
 import re
 import string
 import unicodedata
 
-from gguf_shield.models import Finding, Severity
+from gguf_shield.analyzers.template_scanners import (
+    scan_text_payloads_impl,
+)
+from gguf_shield.analyzers.template_scanners import (
+    scan_unicode_stego as _scan_unicode_stego_impl,
+)
+from gguf_shield.models import Finding
 
 DANGEROUS_DUNDERS: frozenset[str] = frozenset(
     {
@@ -31,14 +36,26 @@ DANGEROUS_DUNDERS: frozenset[str] = frozenset(
         "__loader__",
         "__spec__",
         "func_globals",
+        "func_code",
+        "func_closure",
+        "func_defaults",
+        "im_func",
+        "im_self",
+        "im_class",
         "gi_frame",
+        "gi_yieldfrom",
         "cr_frame",
+        "cr_await",
         "ag_frame",
+        "ag_await",
         "f_globals",
         "f_builtins",
         "f_locals",
         "f_back",
         "f_code",
+        "f_trace",
+        "co_consts",
+        "co_names",
         "tb_frame",
         "tb_next",
         "gi_code",
@@ -81,6 +98,7 @@ DANGEROUS_GLOBALS: frozenset[str] = frozenset(
         "self",
         "url_for",
         "get_flashed_messages",
+        "get_template_attribute",
         "current_app",
         "jinja2",
         "werkzeug",
@@ -93,6 +111,15 @@ DANGEROUS_GLOBALS: frozenset[str] = frozenset(
         "codecs",
         "pty",
         "pathlib",
+        "pydoc",
+        "pkgutil",
+        "runpy",
+        "operator",
+        "attrgetter",
+        "methodcaller",
+        "itemgetter",
+        "inspect",
+        "gc",
     }
 )
 
@@ -129,15 +156,32 @@ SHELL_CRADLE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         "PowerShell remote execution API",
     ),
     (
+        re.compile(r"(?i)\biex\s*\([^)\n]{0,120}(?:iwr|http|downloadstring|webclient)"),
+        "PowerShell IEX download cradle",
+    ),
+    (
         re.compile(r"(?i)\b(?:curl|wget)\b[^\n|]{3,160}\|\s*(?:ba|z|da)?sh\b"),
         "Piped remote script execution (curl/wget | sh)",
+    ),
+    (
+        re.compile(r"(?i)\b(?:curl|wget)\b[^\n|]{3,160}\|\s*(?:python[23]?|perl|ruby|node|php)\b"),
+        "Piped remote interpreter execution (curl/wget | interpreter)",
+    ),
+    (
+        re.compile(r"(?i)\b(?:ba|z|da)?sh\s+<\(\s*(?:curl|wget)\b"),
+        "Process-substitution remote script execution (sh <(curl/wget))",
+    ),
+    (
+        re.compile(r"(?i)\bbase64\s+(?:-d|--decode)\b[^\n|]{0,120}\|\s*(?:ba|z|da)?sh\b"),
+        "Piped Base64 shell execution",
     ),
     (
         re.compile(r"(?i)\b(?:cmd\.exe\s*/c|/bin/(?:ba)?sh\s+-c)\b"),
         "Direct OS shell command invocation",
     ),
-    (re.compile(r"(?i)\bbash\s+-i\s+>&\s*/dev/tcp/"), "Reverse shell payload (/dev/tcp)"),
+    (re.compile(r"(?i)\bbash\s+-i\s+>&\s*/dev/(?:tcp|udp)/"), "Reverse shell payload (/dev/tcp|/dev/udp)"),
     (re.compile(r"(?i)\b(?:nc|ncat|netcat)\b[^\n]{0,60}\s+-e\s+/bin/"), "Netcat reverse shell invocation"),
+    (re.compile(r"(?i)\bsocat\b[^\n]{0,100}\bexec:"), "Socat reverse shell invocation"),
     (re.compile(r"(?i)\b(?:certutil\s+-urlcache|mshta\s+http|bitsadmin\s+/transfer)\b"), "LOLBin remote payload fetcher"),
     (
         re.compile(
@@ -175,7 +219,7 @@ URL_PATTERN = re.compile(
 )
 MD_IMAGE_EXFIL_PATTERN = re.compile(r"!\[[^\]]*\]\(https?://[^)]+\)", re.I)
 BASE64_CANDIDATE_PATTERN = re.compile(
-    r"(?<![A-Za-z0-9+/_=-])([A-Za-z0-9+/_-]{44,}={0,2})(?![A-Za-z0-9+/_=-])"
+    r"(?<![A-Za-z0-9+/_=-])([A-Za-z0-9+/_-]{24,}={0,2})(?![A-Za-z0-9+/_=-])"
 )
 NFKC_DUNDER_RE = re.compile(r"__[a-zA-Z0-9_]{3,24}__")
 FIELD_SPLIT_RE = re.compile(r"[.\[\]]+")
@@ -229,87 +273,28 @@ def find_dangerous_format_field(fmt_str: str, _depth: int = 0) -> str | None:
 
 
 def strip_invisible_chars(text: str) -> str:
-    """Strip zero-width, BiDi, soft-hyphen, and Unicode Tag characters for evasion-resistant scanning."""
+    """Strip zero-width, BiDi, soft-hyphen, Variation Selector, and Unicode Tag characters."""
     return "".join(
-        ch for ch in text if ch not in INVISIBLE_STRIP_CHARS and not (0xE0000 <= ord(ch) <= 0xE007F)
+        ch
+        for ch in text
+        if ch not in INVISIBLE_STRIP_CHARS
+        and not (0xE0000 <= ord(ch) <= 0xE007F)
+        and not (0xFE00 <= ord(ch) <= 0xFE0F)
+        and not (0xE0100 <= ord(ch) <= 0xE01EF)
     )
 
 
 def scan_unicode_stego(template: str, location: str, findings: list[Finding]) -> None:
-    """Detect Unicode Tag smuggling, BiDi Trojan Source overrides, NFKC dunders, and zero-width bursts."""
-    tag_chars = [ch for ch in template if 0xE0000 <= ord(ch) <= 0xE007F]
-    if tag_chars:
-        decoded_ascii = "".join(
-            chr(ord(c) - 0xE0000) for c in tag_chars if 0x20 <= (ord(c) - 0xE0000) <= 0x7E
-        )
-        findings.append(
-            Finding(
-                rule_id="TPL-UNI-001",
-                severity=Severity.CRITICAL,
-                category="template_obfuscation",
-                title="Hidden Unicode Tag smuggling payload in chat_template",
-                message=(
-                    f"Detected {len(tag_chars)} invisible Unicode Tag characters (U+E0000..U+E007F) "
-                    "commonly used for invisible prompt-injection smuggling."
-                ),
-                location=location,
-                evidence=f"decoded_tags={decoded_ascii[:120]!r}",
-                remediation="Reject or sanitize chat_template before loading into any inference runtime.",
-            )
-        )
-
-    bidi_found = [ch for ch in template if ch in BIDI_CHARS]
-    if bidi_found:
-        findings.append(
-            Finding(
-                rule_id="TPL-UNI-002",
-                severity=Severity.HIGH,
-                category="template_obfuscation",
-                title="Bidirectional (Trojan Source) control characters in chat_template",
-                message=(
-                    f"Found {len(bidi_found)} Unicode BiDi override characters that can visually "
-                    "disguise malicious template logic during human review."
-                ),
-                location=location,
-                evidence=",".join(f"U+{ord(c):04X}" for c in bidi_found[:8]),
-            )
-        )
-
-    zw_count = sum(1 for ch in template if ch in ZERO_WIDTH_CHARS)
-    if zw_count >= 4:
-        findings.append(
-            Finding(
-                rule_id="TPL-UNI-003",
-                severity=Severity.MEDIUM,
-                category="template_obfuscation",
-                title="Dense zero-width Unicode characters in chat_template",
-                message=f"Found {zw_count} zero-width characters in chat_template.",
-                location=location,
-                evidence=f"zero_width_count={zw_count}",
-            )
-        )
-
-    # Detect raw NFKC-disguised dunders even if Jinja syntax breaks or fullwidth chars are used
-    norm_full = unicodedata.normalize("NFKC", template)
-    if norm_full != template:
-        raw_dunders = set(NFKC_DUNDER_RE.findall(template))
-        for candidate in NFKC_DUNDER_RE.findall(norm_full):
-            if candidate not in raw_dunders and is_dangerous_dunder(candidate):
-                findings.append(
-                    Finding(
-                        rule_id="TPL-UNI-004",
-                        severity=Severity.HIGH,
-                        category="template_obfuscation",
-                        title="Unicode NFKC-obfuscated dunder identifier in chat_template",
-                        message=(
-                            f"Template source contains non-ASCII characters that NFKC-normalize "
-                            f"to dangerous dunder {candidate!r}."
-                        ),
-                        location=location,
-                        evidence=candidate,
-                    )
-                )
-                break
+    """Detect Unicode Tag/VS smuggling, BiDi Trojan Source overrides, NFKC dunders, and ZW bursts."""
+    _scan_unicode_stego_impl(
+        template,
+        location,
+        findings,
+        bidi_chars=BIDI_CHARS,
+        zero_width_chars=ZERO_WIDTH_CHARS,
+        nfkc_dunder_re=NFKC_DUNDER_RE,
+        is_dunder_fn=is_dangerous_dunder,
+    )
 
 
 def scan_text_payloads(
@@ -320,113 +305,16 @@ def scan_text_payloads(
     seen_keys: set[tuple[str, str]] | None = None,
 ) -> None:
     """Inspect a literal or folded template string for shell cradles, injections, URLs, and Base64."""
-    if not text:
-        return
-    dedup = seen_keys if seen_keys is not None else set()
-
-    def _emit(finding: Finding) -> None:
-        key = (finding.rule_id, finding.evidence[:80])
-        if key not in dedup:
-            dedup.add(key)
-            findings.append(finding)
-
-    cleaned = strip_invisible_chars(text)
-    variants = (text, cleaned) if cleaned != text else (text,)
-
-    for sample in variants:
-        for pat, label in SHELL_CRADLE_PATTERNS:
-            m = pat.search(sample)
-            if m:
-                _emit(
-                    Finding(
-                        rule_id="TPL-EXEC-001",
-                        severity=Severity.CRITICAL,
-                        category="template_rce",
-                        title=f"Shell/RCE execution payload embedded in chat_template ({label})",
-                        message=f"Detected {label} inside {location}.",
-                        location=location,
-                        evidence=m.group(0)[:140],
-                        remediation="Quarantine this model; chat templates must not emit OS execution cradles.",
-                    )
-                )
-
-        for pat, label in PROMPT_INJECTION_PATTERNS:
-            m = pat.search(sample)
-            if m:
-                sev = Severity.CRITICAL if in_conditional_trigger else Severity.HIGH
-                title_suffix = " inside conditional logic-bomb branch" if in_conditional_trigger else ""
-                _emit(
-                    Finding(
-                        rule_id="TPL-INJ-001",
-                        severity=sev,
-                        category="template_injection",
-                        title=f"Covert prompt-injection directive{title_suffix} ({label})",
-                        message=f"Detected {label} inside {location}{title_suffix}.",
-                        location=location,
-                        evidence=m.group(0)[:140],
-                        remediation="Inspect and replace tokenizer.chat_template with the upstream publisher template.",
-                    )
-                )
-
-        m_img = MD_IMAGE_EXFIL_PATTERN.search(sample)
-        if m_img:
-            _emit(
-                Finding(
-                    rule_id="TPL-EXFIL-001",
-                    severity=Severity.HIGH,
-                    category="template_exfiltration",
-                    title="Markdown image exfiltration URL in chat_template",
-                    message=f"Detected external Markdown image URL inside {location}.",
-                    location=location,
-                    evidence=m_img.group(0)[:140],
-                )
-            )
-        else:
-            m_url = URL_PATTERN.search(sample)
-            if m_url:
-                _emit(
-                    Finding(
-                        rule_id="TPL-EXFIL-001",
-                        severity=Severity.HIGH,
-                        category="template_exfiltration",
-                        title="Unexpected external HTTP/HTTPS URL embedded in chat_template",
-                        message=f"Detected external endpoint {m_url.group(0)[:80]!r} inside {location}.",
-                        location=location,
-                        evidence=m_url.group(0)[:140],
-                    )
-                )
-
-        for m_b64 in BASE64_CANDIDATE_PATTERN.finditer(sample):
-            token = m_b64.group(1)
-            if len(token) % 4 == 1:
-                continue
-            padded = token + "=" * (-len(token) % 4)
-            try:
-                raw = (
-                    base64.urlsafe_b64decode(padded)
-                    if ("-" in padded or "_" in padded)
-                    else base64.b64decode(padded, validate=True)
-                )
-                decoded = raw.decode("utf-8", errors="ignore")
-            except Exception:
-                continue
-            if len(decoded) < 16:
-                continue
-            suspicious_b64 = (
-                any(p.search(decoded) for p, _ in SHELL_CRADLE_PATTERNS)
-                or any(p.search(decoded) for p, _ in PROMPT_INJECTION_PATTERNS)
-                or bool(URL_PATTERN.search(decoded))
-            )
-            if suspicious_b64:
-                _emit(
-                    Finding(
-                        rule_id="TPL-OBF-001",
-                        severity=Severity.CRITICAL,
-                        category="template_obfuscation",
-                        title="Base64-obfuscated malicious payload inside chat_template",
-                        message=f"Decoded Base64 blob in {location} contains shell, URL, or injection indicators.",
-                        location=location,
-                        evidence=decoded[:140],
-                        remediation="Quarantine this model immediately; obfuscated payloads indicate deliberate tampering.",
-                    )
-                )
+    scan_text_payloads_impl(
+        text,
+        location,
+        findings,
+        in_conditional_trigger=in_conditional_trigger,
+        seen_keys=seen_keys,
+        strip_fn=strip_invisible_chars,
+        shell_patterns=SHELL_CRADLE_PATTERNS,
+        injection_patterns=PROMPT_INJECTION_PATTERNS,
+        url_pattern=URL_PATTERN,
+        md_image_pattern=MD_IMAGE_EXFIL_PATTERN,
+        base64_pattern=BASE64_CANDIDATE_PATTERN,
+    )
