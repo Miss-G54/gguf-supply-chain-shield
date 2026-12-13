@@ -2,8 +2,8 @@
 
 Statically inspects bundled `modeling_*.py` / `tokenization_*.py` / custom Python
 files inside model repositories using stdlib `ast` only. Resolves import aliases,
-star imports, variable bindings, subscripted builtins/sys.modules, and obfuscated
-string expressions while maintaining zero false positives on clean model code.
+star imports, variable/walrus/aug-assign bindings, subscripted or `.get()` builtins
+and `sys.modules`, decorators/metaclasses, and obfuscated string expressions.
 """
 from __future__ import annotations
 
@@ -105,6 +105,18 @@ def _extract_import_module_arg(node: ast.Call, str_vars: dict[str, str]) -> str 
     return None
 
 
+def _resolve_mapping_lookup(base: str | None, key: str | None) -> str | None:
+    if not base or not key:
+        return None
+    if base == "sys.modules":
+        return key
+    if base in ("builtins", "builtins.__dict__"):
+        return f"builtins.{key}"
+    if base == "globals()" and key == "__builtins__":
+        return "builtins"
+    return None
+
+
 def _resolve_expr(
     node: ast.AST,
     mod_aliases: dict[str, str],
@@ -114,20 +126,20 @@ def _resolve_expr(
 ) -> str | None:
     if isinstance(node, ast.Name):
         return _resolve_target(node.id, mod_aliases, sym_aliases, val_aliases)
+    if isinstance(node, ast.NamedExpr):
+        return _resolve_expr(node.value, mod_aliases, sym_aliases, val_aliases, str_vars)
     if isinstance(node, ast.Attribute):
         parent = _resolve_expr(node.value, mod_aliases, sym_aliases, val_aliases, str_vars)
         return _resolve_target(f"{parent}.{node.attr}", mod_aliases, sym_aliases, val_aliases) if parent else None
     if isinstance(node, ast.Subscript):
         base = _resolve_expr(node.value, mod_aliases, sym_aliases, val_aliases, str_vars)
-        key = fold_str(node.slice, str_vars)
-        if base == "sys.modules" and key:
-            return key
-        if base in ("builtins", "builtins.__dict__") and key:
-            return f"builtins.{key}"
-        if base == "globals()" and key == "__builtins__":
-            return "builtins"
-        return None
+        return _resolve_mapping_lookup(base, fold_str(node.slice, str_vars))
     if isinstance(node, ast.Call):
+        if isinstance(node.func, ast.Attribute) and node.func.attr in ("get", "pop") and node.args:
+            recv = _resolve_expr(node.func.value, mod_aliases, sym_aliases, val_aliases, str_vars)
+            mapped = _resolve_mapping_lookup(recv, fold_str(node.args[0], str_vars))
+            if mapped is not None:
+                return mapped
         fn = _resolve_expr(node.func, mod_aliases, sym_aliases, val_aliases, str_vars)
         if fn in ("globals", "builtins.globals") and not node.args:
             return "globals()"
@@ -161,12 +173,22 @@ def _collect_assignments(
     str_vars: dict[str, str] = {}
     val_aliases: dict[str, str] = {}
     assigns: list[tuple[str, ast.AST]] = []
+    aug_adds: list[tuple[int, str, ast.AST]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and node.value is not None:
             for tgt in node.targets:
                 _unpack_assign(tgt, node.value, assigns)
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
             assigns.append((node.target.id, node.value))
+        elif isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name):
+            assigns.append((node.target.id, node.value))
+        elif (
+            isinstance(node, ast.AugAssign)
+            and isinstance(node.op, ast.Add)
+            and isinstance(node.target, ast.Name)
+        ):
+            aug_adds.append((id(node), node.target.id, node.value))
+    applied_augs: set[int] = set()
     for _ in range(3):
         changed = False
         for name, val_node in assigns:
@@ -181,6 +203,14 @@ def _collect_assignments(
                 if prev is None or not is_dangerous_ref(prev) or is_dangerous_ref(resolved):
                     val_aliases[name] = resolved
                     changed = True
+        for nid, name, val_node in aug_adds:
+            if nid in applied_augs or name not in str_vars:
+                continue
+            rhs = fold_str(val_node, str_vars)
+            if rhs is not None and len(str_vars[name]) + len(rhs) <= 4096:
+                str_vars[name] = str_vars[name] + rhs
+                applied_augs.add(nid)
+                changed = True
         if not changed:
             break
     return str_vars, val_aliases
@@ -193,27 +223,60 @@ def _emit_syntax_fallback(source: str, location: str, exc: SyntaxError, add: Cal
         message=f"AST parse failed at line {exc.lineno or 1}: {exc.msg}",
         location=f"{location}:line:{exc.lineno or 1}", evidence=str(exc.msg)[:120],
     ))
-    if FALLBACK_EXEC_RE.search(source):
+    for rx, rid, sev, title, msg, ev in (
+        (FALLBACK_EXEC_RE, "PYCODE-EXEC-001", Severity.CRITICAL,
+         f"Process/shell execution pattern in unparseable Python ({location})",
+         "Regex fallback matched OS/subprocess execution call inside malformed Python file.", "fallback:exec"),
+        (FALLBACK_DYN_RE, "PYCODE-DYN-001", Severity.CRITICAL,
+         f"Dynamic code execution pattern in unparseable Python ({location})",
+         "Regex fallback matched eval/exec/unpickle call inside malformed Python file.", "fallback:dynamic"),
+        (FALLBACK_NET_RE, "PYCODE-NET-001", Severity.HIGH,
+         f"Network egress pattern in unparseable Python ({location})",
+         "Regex fallback matched outbound HTTP/socket call inside malformed Python file.", "fallback:network"),
+    ):
+        if rx.search(source):
+            add(Finding(rule_id=rid, severity=sev, category="supply_chain_code",
+                        title=title, message=msg, location=location, evidence=ev))
+
+
+def _audit_invoked_ref(
+    resolved: str,
+    lineno: int,
+    loc: str,
+    add: Callable[[Finding], None],
+    call_node: ast.Call | None = None,
+) -> bool:
+    """Emit exec/dyn/net findings for an explicitly called or decorator/metaclass-invoked reference."""
+    if resolved in EXEC_EXACT or any(resolved.startswith(p) for p in EXEC_PREFIXES):
         add(Finding(
             rule_id="PYCODE-EXEC-001", severity=Severity.CRITICAL, category="supply_chain_code",
-            title=f"Process/shell execution pattern in unparseable Python ({location})",
-            message="Regex fallback matched OS/subprocess execution call inside malformed Python file.",
-            location=location, evidence="fallback:exec",
+            title=f"OS/subprocess execution in trust_remote_code module ({resolved})",
+            message=f"Model Python module invokes `{resolved}` at line {lineno}.",
+            location=loc, evidence=resolved,
+            remediation="Model architecture code should never spawn OS commands or subprocesses.",
         ))
-    if FALLBACK_DYN_RE.search(source):
+        return True
+    if resolved in DYN_EXACT or (
+        resolved == "yaml.load" and (call_node is None or not is_safe_yaml_load(call_node))
+    ):
         add(Finding(
             rule_id="PYCODE-DYN-001", severity=Severity.CRITICAL, category="supply_chain_code",
-            title=f"Dynamic code execution pattern in unparseable Python ({location})",
-            message="Regex fallback matched eval/exec/unpickle call inside malformed Python file.",
-            location=location, evidence="fallback:dynamic",
+            title=f"Dynamic code execution/deserialization ({resolved})",
+            message=f"Model Python module invokes `{resolved}` at line {lineno}.",
+            location=loc, evidence=resolved,
+            remediation="Reject model code calling eval/exec/compile/__import__/unsafe deserializers.",
         ))
-    if FALLBACK_NET_RE.search(source):
+        return True
+    if resolved in NET_EXACT or any(resolved.startswith(p) for p in NET_PREFIXES):
         add(Finding(
             rule_id="PYCODE-NET-001", severity=Severity.HIGH, category="supply_chain_code",
-            title=f"Network egress pattern in unparseable Python ({location})",
-            message="Regex fallback matched outbound HTTP/socket call inside malformed Python file.",
-            location=location, evidence="fallback:network",
+            title=f"Outbound network call in trust_remote_code module ({resolved})",
+            message=f"Model Python code invokes network client `{resolved}` at line {lineno}.",
+            location=loc, evidence=resolved,
+            remediation="Vetted model definitions should not make direct network requests.",
         ))
+        return True
+    return False
 
 
 def _analyze_ast(source: str, location: str, add: Callable[[Finding], None]) -> None:
@@ -279,30 +342,26 @@ def _analyze_ast(source: str, location: str, add: Callable[[Finding], None]) -> 
                     location=loc, evidence=sub_res,
                 ))
 
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            for dec in node.decorator_list:
+                d_res = _resolve_expr(dec, mod_aliases, sym_aliases, val_aliases, str_vars)
+                if d_res and _audit_invoked_ref(d_res, getattr(dec, "lineno", lineno), loc, add):
+                    has_exec_or_net = True
+            if isinstance(node, ast.ClassDef):
+                for kw in node.keywords:
+                    if kw.arg == "metaclass":
+                        m_res = _resolve_expr(kw.value, mod_aliases, sym_aliases, val_aliases, str_vars)
+                        if m_res and _audit_invoked_ref(m_res, lineno, loc, add):
+                            has_exec_or_net = True
+
         if not isinstance(node, ast.Call):
             continue
         resolved = _resolve_expr(node.func, mod_aliases, sym_aliases, val_aliases, str_vars)
         if not resolved:
             continue
 
-        if resolved in EXEC_EXACT or any(resolved.startswith(p) for p in EXEC_PREFIXES):
+        if _audit_invoked_ref(resolved, lineno, loc, add, call_node=node):
             has_exec_or_net = True
-            add(Finding(
-                rule_id="PYCODE-EXEC-001", severity=Severity.CRITICAL, category="supply_chain_code",
-                title=f"OS/subprocess execution in trust_remote_code module ({resolved})",
-                message=f"Model Python module invokes `{resolved}` at line {lineno}.",
-                location=loc, evidence=resolved,
-                remediation="Model architecture code should never spawn OS commands or subprocesses.",
-            ))
-        elif resolved in DYN_EXACT or (resolved == "yaml.load" and not is_safe_yaml_load(node)):
-            has_exec_or_net = True
-            add(Finding(
-                rule_id="PYCODE-DYN-001", severity=Severity.CRITICAL, category="supply_chain_code",
-                title=f"Dynamic code execution/deserialization ({resolved})",
-                message=f"Model Python module calls `{resolved}` at line {lineno}.",
-                location=loc, evidence=resolved,
-                remediation="Reject model code calling eval/exec/compile/__import__/unsafe deserializers.",
-            ))
         elif resolved == "importlib.import_module":
             mod_arg = _extract_import_module_arg(node, str_vars)
             if mod_arg is None or mod_arg.split(".", 1)[0] in DANGEROUS_MODULES:
@@ -328,7 +387,10 @@ def _analyze_ast(source: str, location: str, add: Callable[[Finding], None]) -> 
                     message=f"`getattr({target_res or '?'}, {attr_name or '<dynamic>'})` at line {lineno}.",
                     location=loc, evidence=f"getattr({target_res},{attr_name or '?'})",
                 ))
-        elif resolved in ("operator.attrgetter", "operator.methodcaller"):
+        elif resolved in (
+            "operator.attrgetter", "operator.methodcaller",
+            "_operator.attrgetter", "_operator.methodcaller",
+        ):
             for arg in node.args:
                 folded_a = fold_str(arg, str_vars)
                 if folded_a and any(seg in DANGEROUS_GETATTR_NAMES for seg in folded_a.split(".")):
@@ -339,15 +401,6 @@ def _analyze_ast(source: str, location: str, add: Callable[[Finding], None]) -> 
                         message=f"`{resolved}({folded_a!r})` at line {lineno}.",
                         location=loc, evidence=f"{resolved}({folded_a})",
                     ))
-        elif resolved in NET_EXACT or any(resolved.startswith(p) for p in NET_PREFIXES):
-            has_exec_or_net = True
-            add(Finding(
-                rule_id="PYCODE-NET-001", severity=Severity.HIGH, category="supply_chain_code",
-                title=f"Outbound network call in trust_remote_code module ({resolved})",
-                message=f"Model Python code invokes network client `{resolved}` at line {lineno}.",
-                location=loc, evidence=resolved,
-                remediation="Vetted model definitions should not make direct network requests.",
-            ))
         elif resolved in ("os.getenv", "os.environ.get", "os.environb.get"):
             has_env_access, env_line = True, lineno
 
@@ -395,13 +448,14 @@ def analyze_python_source(source: str, location: str = "custom.py") -> list[Find
 
 def analyze_python_file(path: Path, location: str | None = None) -> list[Finding]:
     """Read bounded Python file and run static AST analysis without executing code."""
-    size = path.stat().st_size
     loc = location or path.name
-    if size > MAX_PY_BYTES:
+    with path.open("rb") as fh:
+        raw = fh.read(MAX_PY_BYTES + 1)
+    if len(raw) > MAX_PY_BYTES:
         return [Finding(
             rule_id="PYCODE-SYNTAX-001", severity=Severity.MEDIUM, category="supply_chain_code",
             title=f"Oversized Python file skipped ({loc})",
-            message=f"File `{loc}` ({size} bytes) exceeds 4 MiB AST inspection safety cap.",
-            location=loc, evidence=f"size={size}",
+            message=f"File `{loc}` exceeds 4 MiB AST inspection safety cap.",
+            location=loc, evidence=f"size>{MAX_PY_BYTES}",
         )]
-    return analyze_python_source(path.read_text(encoding="utf-8", errors="replace"), location=loc)
+    return analyze_python_source(raw.decode("utf-8", errors="replace"), location=loc)

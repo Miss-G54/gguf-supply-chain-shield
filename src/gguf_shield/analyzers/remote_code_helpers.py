@@ -13,50 +13,62 @@ _MAX_FOLD_LEN = 4096
 EXEC_EXACT = frozenset({
     "os.system", "os.popen", "os.startfile", "os.forkpty", "os.posix_spawn", "os.posix_spawnp",
     "posix.system", "posix.popen", "posix.posix_spawn", "posix.posix_spawnp",
-    "nt.system", "nt.startfile", "pty.spawn", "pty.fork", "shutil.rmtree",
+    "nt.system", "nt.popen", "nt.startfile", "pty.spawn", "pty.fork", "shutil.rmtree",
     "subprocess.Popen", "subprocess.run", "subprocess.call", "subprocess.check_call",
     "subprocess.check_output", "subprocess.getoutput", "subprocess.getstatusoutput",
+    "_posixsubprocess.fork_exec",
     "asyncio.create_subprocess_shell", "asyncio.create_subprocess_exec",
     "runpy.run_path", "runpy.run_module", "commands.getoutput", "commands.getstatusoutput",
     "code.InteractiveInterpreter", "code.InteractiveConsole",
+    "pydoc.locate", "pydoc.pipepager", "pydoc.tempfilepager", "pydoc.ttypager", "pydoc.getpager", "pydoc.pager",
+    "pkgutil.resolve_name", "pip.main",
+    "torch.utils.cpp_extension.load", "torch.utils.cpp_extension.load_inline",
     "ctypes.CDLL", "ctypes.WinDLL", "ctypes.PyDLL", "ctypes.OleDLL",
-    "ctypes.cdll.LoadLibrary", "ctypes.windll.LoadLibrary", "cffi.FFI",
+    "ctypes.cdll.LoadLibrary", "ctypes.windll.LoadLibrary", "_ctypes.PyObj_FromPtr", "cffi.FFI",
 })
-EXEC_PREFIXES = ("os.exec", "os.spawn", "posix.exec", "posix.spawn")
+EXEC_PREFIXES = (
+    "os.exec", "os.spawn", "posix.exec", "posix.spawn", "nt.exec", "nt.spawn",
+    "asyncio.subprocess.", "pip._internal.",
+)
 
 DYN_EXACT = frozenset({
-    "eval", "exec", "compile", "__import__",
-    "builtins.eval", "builtins.exec", "builtins.compile", "builtins.__import__",
+    "eval", "exec", "compile", "__import__", "breakpoint",
+    "builtins.eval", "builtins.exec", "builtins.compile", "builtins.__import__", "builtins.breakpoint",
     "marshal.loads", "marshal.load", "pickle.loads", "pickle.load", "pickle.Unpickler",
     "_pickle.loads", "_pickle.load", "_pickle.Unpickler",
     "cloudpickle.loads", "cloudpickle.load", "dill.loads", "dill.load",
     "shelve.open", "joblib.load", "yaml.unsafe_load", "yaml.unsafe_load_all",
+    "torch.hub.load", "logging.config.listen", "logging.config.fileConfig",
+    "sys._getframe", "timeit.timeit", "pdb.run", "pdb.runctx", "pdb.runcall",
+    "profile.run", "cProfile.run", "doctest.debug_script",
+    "importlib._bootstrap._find_and_load",
     "importlib.util.spec_from_file_location", "importlib.machinery.SourceFileLoader",
-    "importlib.machinery.ExtensionFileLoader", "types.CodeType",
+    "importlib.machinery.ExtensionFileLoader", "types.CodeType", "types.FunctionType",
 })
 
 DANGEROUS_MODULES = frozenset({
-    "os", "posix", "nt", "subprocess", "socket", "urllib", "urllib3", "requests",
-    "httpx", "aiohttp", "curl_cffi", "http", "ctypes", "cffi", "pty", "shutil",
-    "builtins", "webbrowser", "ftplib", "smtplib", "runpy",
+    "os", "posix", "nt", "subprocess", "_posixsubprocess", "socket", "urllib", "urllib3", "requests",
+    "httpx", "aiohttp", "curl_cffi", "http", "ctypes", "_ctypes", "cffi", "pty", "shutil",
+    "builtins", "webbrowser", "ftplib", "smtplib", "runpy", "pydoc", "pkgutil", "_operator",
     "pickle", "_pickle", "cloudpickle", "dill", "marshal", "shelve",
 })
 
 DANGEROUS_GETATTR_TARGETS = frozenset({
-    "__builtins__", "builtins", "os", "subprocess", "posix", "nt", "importlib",
-    "ctypes", "pickle", "_pickle", "cloudpickle", "dill", "marshal",
-    "runpy", "pty", "shutil", "socket",
+    "__builtins__", "builtins", "os", "subprocess", "_posixsubprocess", "posix", "nt", "importlib",
+    "ctypes", "_ctypes", "pickle", "_pickle", "cloudpickle", "dill", "marshal",
+    "runpy", "pty", "shutil", "socket", "pydoc", "pkgutil",
 })
 
 DANGEROUS_GETATTR_NAMES = frozenset({
-    "eval", "exec", "compile", "__import__", "system", "popen", "Popen", "urlopen",
-    "check_output", "check_call", "getoutput", "getstatusoutput",
-    "create_subprocess_shell", "create_subprocess_exec", "LoadLibrary",
+    "eval", "exec", "compile", "__import__", "breakpoint", "system", "popen", "Popen", "urlopen",
+    "check_output", "check_call", "getoutput", "getstatusoutput", "locate", "resolve_name",
+    "create_subprocess_shell", "create_subprocess_exec", "LoadLibrary", "load_inline",
     "run_path", "run_module", "unsafe_load", "__subclasses__", "__globals__", "__builtins__",
 })
 
 DANGEROUS_REFLECTION_ATTRS = frozenset({
-    "__subclasses__", "__globals__", "__builtins__", "f_globals", "f_builtins",
+    "__subclasses__", "__globals__", "__builtins__",
+    "f_globals", "f_builtins", "f_back", "f_locals", "tb_frame", "gi_frame", "cr_frame", "ag_frame",
 })
 
 NET_EXACT = frozenset({
@@ -107,6 +119,9 @@ STAR_EXPORTS: dict[str, tuple[str, ...]] = {
     "builtins": ("eval", "exec", "compile", "__import__", "getattr"),
     "yaml": ("load", "unsafe_load", "unsafe_load_all"),
     "operator": ("attrgetter", "methodcaller"),
+    "_operator": ("attrgetter", "methodcaller"),
+    "pydoc": ("locate", "pipepager", "tempfilepager"),
+    "pkgutil": ("resolve_name",),
 }
 
 CRED_PATH_RE = re.compile(
@@ -218,6 +233,8 @@ def fold_str(node: ast.AST, str_vars: dict[str, str] | None = None, depth: int =
         return node.value[:_MAX_FOLD_LEN]
     if isinstance(node, ast.Name):
         return sv.get(node.id)
+    if isinstance(node, ast.NamedExpr):
+        return fold_str(node.value, sv, depth + 1)
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         left, right = fold_str(node.left, sv, depth + 1), fold_str(node.right, sv, depth + 1)
         if left is not None and right is not None and len(left) + len(right) <= _MAX_FOLD_LEN:
