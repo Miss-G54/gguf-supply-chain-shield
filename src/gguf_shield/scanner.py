@@ -13,6 +13,8 @@ from gguf_shield.formats.numpy_scanner import inspect_numpy, is_numpy_artifact
 from gguf_shield.formats.onnx_scanner import inspect_onnx, is_onnx_artifact
 from gguf_shield.formats.pickle_scanner import inspect_pickle, is_pickle_artifact
 from gguf_shield.formats.safetensors_parser import inspect_safetensors
+from gguf_shield.formats.skops_scanner import inspect_skops, is_skops_artifact
+from gguf_shield.formats.tf_savedmodel_scanner import inspect_tf_savedmodel, is_tf_savedmodel_artifact
 from gguf_shield.models import FormatReport, ScanReport
 from gguf_shield.provenance.hf_hub import fetch_hf_model_hashes, resolve_hf_file_sha256
 from gguf_shield.provenance.integrity import verify_model_sha256
@@ -36,6 +38,10 @@ def detect_format(path: Path) -> str:
         return "onnx"
     if is_numpy_artifact(path):
         return "numpy"
+    if is_skops_artifact(path):
+        return "skops"
+    if is_tf_savedmodel_artifact(path):
+        return "tensorflow"
     if is_pickle_artifact(path):
         return "pickle"
     # Probe safetensors 8-byte header length + opening '{'
@@ -64,6 +70,10 @@ def inspect_model_file(path: str | Path) -> FormatReport:
         return inspect_onnx(file_path)
     if fmt == "numpy":
         return inspect_numpy(file_path)
+    if fmt == "skops":
+        return inspect_skops(file_path)
+    if fmt == "tensorflow":
+        return inspect_tf_savedmodel(file_path)
     return inspect_safetensors(file_path)
 
 

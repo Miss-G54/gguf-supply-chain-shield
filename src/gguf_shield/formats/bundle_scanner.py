@@ -22,6 +22,8 @@ from gguf_shield.formats.numpy_scanner import inspect_numpy, is_numpy_artifact
 from gguf_shield.formats.onnx_scanner import inspect_onnx
 from gguf_shield.formats.pickle_scanner import inspect_pickle, is_pickle_artifact
 from gguf_shield.formats.safetensors_parser import inspect_safetensors
+from gguf_shield.formats.skops_scanner import inspect_skops, is_skops_artifact
+from gguf_shield.formats.tf_savedmodel_scanner import inspect_tf_savedmodel, is_tf_savedmodel_artifact
 from gguf_shield.models import Finding, FormatReport, ScanReport, Severity
 from gguf_shield.provenance.registry import verify_repository
 
@@ -143,6 +145,16 @@ def _scan_directory_bundle(
             fr = inspect_numpy(child, display_location=rel)
             total_size += fr.file_size
             tensor_count += fr.tensor_count
+            scanned_files.append(rel)
+            findings.extend(fr.findings)
+        elif is_skops_artifact(child):
+            fr = inspect_skops(child, display_location=rel)
+            total_size += fr.file_size
+            scanned_files.append(rel)
+            findings.extend(fr.findings)
+        elif is_tf_savedmodel_artifact(child):
+            fr = inspect_tf_savedmodel(child, display_location=rel)
+            total_size += fr.file_size
             scanned_files.append(rel)
             findings.extend(fr.findings)
         elif is_pickle_artifact(child):

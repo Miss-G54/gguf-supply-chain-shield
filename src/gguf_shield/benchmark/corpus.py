@@ -223,6 +223,63 @@ def _build_py_persistence_and_staged(p: Path) -> None:
     )
 
 
+def _build_skops_benign(p: Path) -> None:
+    schema = {
+        "__class__": "LogisticRegression",
+        "__module__": "sklearn.linear_model._logistic",
+        "__loader__": "ObjectNode",
+        "content": {"C": {"__class__": "float", "__module__": "builtins", "content": 1.0}},
+    }
+    with zipfile.ZipFile(p, "w") as zf:
+        zf.writestr("schema.json", json.dumps(schema))
+
+
+def _build_skops_cve_chain(p: Path) -> None:
+    schema = {
+        "__class__": "attrgetter",
+        "__module__": "operator",
+        "__loader__": "OperatorFuncNode",
+        "content": {
+            "m": {"__class__": "MethodNode", "__module__": "skops.io._persist", "__loader__": "MethodNode"},
+        },
+    }
+    with zipfile.ZipFile(p, "w") as zf:
+        zf.writestr("schema.json", json.dumps(schema))
+
+
+def _build_skops_zip_shadow(p: Path) -> None:
+    with zipfile.ZipFile(p, "w") as zf:
+        zf.writestr("schema.json", json.dumps({"__class__": "dict", "__module__": "builtins"}))
+        zf.writestr("schema.json", json.dumps({"__class__": "system", "__module__": "os"}))
+
+
+def _tf_node_bytes(name: str, op: str, attr_kv: tuple[str, str] | None = None) -> bytes:
+    out = _ld(1, name.encode("utf-8")) + _ld(2, op.encode("utf-8"))
+    if attr_kv is not None:
+        k, v = attr_kv
+        out += _ld(5, _ld(1, k.encode("utf-8")) + _ld(2, _ld(2, v.encode("utf-8"))))
+    return out
+
+
+def _build_tf_benign(p: Path) -> None:
+    graph = _ld(1, _tf_node_bytes("w", "Const")) + _ld(1, _tf_node_bytes("out", "Relu"))
+    p.write_bytes(b"\x08\x01" + _ld(2, _ld(2, graph)))
+
+
+def _build_tf_pyfunc_rce(p: Path) -> None:
+    fdef = _ld(3, _tf_node_bytes("fn_rce", "EagerPyFunc"))
+    graph = _ld(1, _tf_node_bytes("w", "Const")) + _ld(2, _ld(1, fdef))
+    p.write_bytes(b"\x08\x01" + _ld(2, _ld(2, graph)))
+
+
+def _build_tf_file_rw(p: Path) -> None:
+    graph = (
+        _ld(1, _tf_node_bytes("rd", "ReadFile", ("filename", "/etc/passwd")))
+        + _ld(1, _tf_node_bytes("wr", "WriteFile", ("filename", "/root/.ssh/authorized_keys")))
+    )
+    p.write_bytes(b"\x08\x01" + _ld(2, _ld(2, graph)))
+
+
 def build_red_polygon_corpus() -> list[BenchmarkCase]:
     """Return the full deterministic Red Polygon adversarial + benign benchmark catalog."""
     return [
@@ -256,4 +313,12 @@ def build_red_polygon_corpus() -> list[BenchmarkCase]:
         BenchmarkCase("py-dropper-elf", "remote_code", "Embedded ELF binary + os.chmod(+x) dropper", True, ("PYCODE-SUPPLY-002",), "modeling_drop.py", _build_py_dropper_chmod),
         BenchmarkCase("py-trojan-bidi", "remote_code", "Trojan Source Unicode Bidi override (CVE-2021-42574)", True, ("PYCODE-SUPPLY-003",), "modeling_bidi.py", _build_py_trojan_bidi),
         BenchmarkCase("py-persist-staged", "remote_code", "site-packages .pth persistence + zlib(b64) stage", True, ("PYCODE-PERSIST-001", "PYCODE-SUPPLY-004"), "modeling_stage.py", _build_py_persistence_and_staged),
+        # Skops (.skops)
+        BenchmarkCase("skops-benign-clean", "skops", "Clean scikit-learn LogisticRegression .skops archive", False, (), "clean_lr.skops", _build_skops_benign),
+        BenchmarkCase("skops-cve-54412-54413", "skops", "Skops OperatorFuncNode + MethodNode CVE chain", True, ("SKOPS-CVE-OPERATOR-FUNC", "SKOPS-CVE-METHOD-NODE"), "cve_chain.skops", _build_skops_cve_chain),
+        BenchmarkCase("skops-zip-shadow-rce", "skops", "Duplicate schema.json ZIP shadowing with os.system", True, ("SKOPS-ZIP-001", "SKOPS-DANGEROUS-MODULE"), "shadow_rce.skops", _build_skops_zip_shadow),
+        # TensorFlow SavedModel (.pb)
+        BenchmarkCase("tf-benign-clean", "tensorflow", "Clean TensorFlow SavedModel Const/Relu graph", False, (), "saved_model.pb", _build_tf_benign),
+        BenchmarkCase("tf-savedmodel-pyfunc", "tensorflow", "Hidden EagerPyFunc inside FunctionDefLibrary", True, ("TF-OP-CODE-EXEC",), "saved_model.pb", _build_tf_pyfunc_rce),
+        BenchmarkCase("tf-savedmodel-file-rw", "tensorflow", "ReadFile/WriteFile /etc/passwd + authorized_keys", True, ("TF-OP-FILE-READ", "TF-OP-FILE-WRITE", "TF-ATTR-SUSPICIOUS"), "saved_model.pb", _build_tf_file_rw),
     ]
