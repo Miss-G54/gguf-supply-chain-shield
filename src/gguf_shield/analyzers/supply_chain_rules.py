@@ -223,3 +223,37 @@ def audit_supply_chain_ast(
                     location=loc, evidence=f"{resolved}(decoded)",
                     remediation="Inspect compressed/encoded blobs for obfuscated multi-stage malware.",
                 ))
+
+        _check_unsafe_model_loader_kwargs(node, resolved, loc, lineno, add)
+
+
+def _check_unsafe_model_loader_kwargs(
+    node: ast.Call,
+    resolved: str | None,
+    loc: str,
+    lineno: int,
+    add: Callable[[Finding], None],
+) -> None:
+    """Detect explicit `weights_only=False` pickle RCE and chained `trust_remote_code=True` calls."""
+    kw_map = {kw.arg: kw.value for kw in node.keywords if kw.arg}
+    weights_only = kw_map.get("weights_only")
+    if isinstance(weights_only, ast.Constant) and weights_only.value is False:
+        call_name = resolved or (node.func.attr if isinstance(node.func, ast.Attribute) else "load")
+        add(Finding(
+            rule_id="PYCODE-LOAD-001", severity=Severity.HIGH, category="supply_chain_code",
+            title=f"Unsafe pickle deserialization `{call_name}(..., weights_only=False)`",
+            message=f"Bundled Python code disables safe weight loading (`weights_only=False`) at line {lineno}.",
+            location=loc, evidence=f"{call_name}(weights_only=False)",
+            remediation="Use `safetensors` or enforce `weights_only=True` when loading model checkpoints.",
+        ))
+
+    trc = kw_map.get("trust_remote_code")
+    if isinstance(trc, ast.Constant) and trc.value is True:
+        call_name = resolved or (node.func.attr if isinstance(node.func, ast.Attribute) else "loader")
+        add(Finding(
+            rule_id="PYCODE-LOAD-001", severity=Severity.HIGH, category="supply_chain_code",
+            title=f"Chained secondary `trust_remote_code=True` execution ({call_name})",
+            message=f"Bundled Python module chains remote code execution via `{call_name}(..., trust_remote_code=True)` at line {lineno}.",
+            location=loc, evidence=f"{call_name}(trust_remote_code=True)",
+            remediation="Do not allow model/dataset code to silently chain `trust_remote_code=True` on secondary repos.",
+        ))

@@ -6,6 +6,7 @@ from pathlib import Path
 from gguf_shield.analyzers.lora_audit import audit_gguf_adapter
 from gguf_shield.analyzers.remote_code_ast import analyze_python_file
 from gguf_shield.analyzers.template_ast import analyze_chat_template
+from gguf_shield.formats.bundle_deps_audit import audit_bundle_deps_file, is_deps_manifest
 from gguf_shield.formats.bundle_helpers import (
     MAX_CONFIG_BYTES,
     OversizeBundleFileError,
@@ -193,6 +194,10 @@ def _scan_directory_bundle(
             total_size += child.stat().st_size
             scanned_files.append(rel)
             scan_single_companion(child, rel, findings, templates, custom_registry=custom_registry)
+        elif is_deps_manifest(child):
+            total_size += child.stat().st_size
+            scanned_files.append(rel)
+            findings.extend(audit_bundle_deps_file(child, rel))
     return total_size, tensor_count
 
 
