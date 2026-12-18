@@ -11,6 +11,12 @@ from gguf_shield.analyzers.remote_code_ast import analyze_python_file
 from gguf_shield.analyzers.template_ast import analyze_chat_template
 from gguf_shield.formats.gguf_cve_guards import scan_hf_attn_config
 from gguf_shield.formats.modelfile_scanner import scan_modelfile_file
+from gguf_shield.formats.tokenizer_scanner import (
+    is_standalone_tokenizer_file,
+    is_tokenizer_artifact,
+    scan_tokenizer_config_dict,
+    scan_tokenizer_file,
+)
 from gguf_shield.models import Finding, Severity
 
 MAX_CONFIG_BYTES = 8 * 1024 * 1024
@@ -38,6 +44,8 @@ class OversizeBundleFileError(ValueError):
 def is_bundle_file(path: Path) -> bool:
     """Return True if path is a standalone model template, HF/PEFT config, index, or Ollama Modelfile."""
     low = path.name.lower()
+    if is_tokenizer_artifact(path):
+        return True
     if low in _TEMPLATE_JSON_NAMES or low in _CONFIG_JSON_NAMES or is_adapter_config_name(low):
         return True
     if low == "modelfile" or low.endswith(".modelfile"):
@@ -311,9 +319,11 @@ def scan_single_companion(
     templates: dict[str, str],
     *,
     custom_registry: str | Path | None = None,
-) -> None:
-    """Scan a single HF config, template, index, Python file, or Ollama Modelfile."""
+) -> dict[str, Any] | None:
+    """Scan a single HF config, template, tokenizer, index, Python file, or Ollama Modelfile."""
     low = file_path.name.lower()
+    if is_standalone_tokenizer_file(file_path):
+        return scan_tokenizer_file(file_path, rel, findings, templates=templates)
     if file_path.suffix.lower() in _TEMPLATE_EXTS:
         try:
             body = read_bounded_text(file_path)
@@ -352,6 +362,7 @@ def scan_single_companion(
             )
             return
         if isinstance(data, dict):
+            tok_summary: dict[str, Any] | None = None
             if low in _TEMPLATE_JSON_NAMES or low in _CONFIG_JSON_NAMES:
                 extracted = _extract_json_templates(data, rel)
                 for tkey, tbody in sorted(extracted.items()):
@@ -360,5 +371,9 @@ def scan_single_companion(
             if low in _CONFIG_JSON_NAMES or low in _TEMPLATE_JSON_NAMES:
                 scan_automap(data, rel, findings)
                 scan_hf_attn_config(data, rel, findings)
+            if low == "tokenizer_config.json":
+                tok_summary = scan_tokenizer_config_dict(data, rel, findings, templates=templates)
             if is_adapter:
                 findings.extend(audit_peft_adapter_config(data, rel, custom_registry=custom_registry))
+            return tok_summary
+    return None

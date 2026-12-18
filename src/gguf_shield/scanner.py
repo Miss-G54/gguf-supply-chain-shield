@@ -15,6 +15,7 @@ from gguf_shield.formats.pickle_scanner import inspect_pickle, is_pickle_artifac
 from gguf_shield.formats.safetensors_parser import inspect_safetensors
 from gguf_shield.formats.skops_scanner import inspect_skops, is_skops_artifact
 from gguf_shield.formats.tf_savedmodel_scanner import inspect_tf_savedmodel, is_tf_savedmodel_artifact
+from gguf_shield.formats.tokenizer_scanner import inspect_tokenizer, is_standalone_tokenizer_file
 from gguf_shield.models import FormatReport, ScanReport
 from gguf_shield.provenance.hf_hub import fetch_hf_model_hashes, resolve_hf_file_sha256
 from gguf_shield.provenance.integrity import verify_model_sha256
@@ -42,6 +43,8 @@ def detect_format(path: Path) -> str:
         return "skops"
     if is_tf_savedmodel_artifact(path):
         return "tensorflow"
+    if is_standalone_tokenizer_file(path):
+        return "hf-tokenizer"
     if is_pickle_artifact(path):
         return "pickle"
     # Probe safetensors 8-byte header length + opening '{'
@@ -74,6 +77,8 @@ def inspect_model_file(path: str | Path) -> FormatReport:
         return inspect_skops(file_path)
     if fmt == "tensorflow":
         return inspect_tf_savedmodel(file_path)
+    if fmt == "hf-tokenizer":
+        return inspect_tokenizer(file_path)
     return inspect_safetensors(file_path)
 
 
@@ -143,7 +148,9 @@ def scan_model(
 ) -> ScanReport:
     """Run full static supply-chain security scan (weights, model directories, configs, templates, provenance)."""
     file_path = Path(path)
-    if file_path.is_dir() or (file_path.is_file() and is_bundle_file(file_path)):
+    if file_path.is_dir() or (
+        file_path.is_file() and is_bundle_file(file_path) and not is_standalone_tokenizer_file(file_path)
+    ):
         return scan_bundle(
             file_path,
             verify_repo=verify_repo,

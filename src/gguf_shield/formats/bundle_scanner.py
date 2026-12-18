@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from gguf_shield.analyzers.lora_audit import audit_gguf_adapter
 from gguf_shield.analyzers.remote_code_ast import analyze_python_file
@@ -25,6 +26,7 @@ from gguf_shield.formats.pickle_scanner import inspect_pickle, is_pickle_artifac
 from gguf_shield.formats.safetensors_parser import inspect_safetensors
 from gguf_shield.formats.skops_scanner import inspect_skops, is_skops_artifact
 from gguf_shield.formats.tf_savedmodel_scanner import inspect_tf_savedmodel, is_tf_savedmodel_artifact
+from gguf_shield.formats.tokenizer_scanner import audit_tokenizer_consistency
 from gguf_shield.models import Finding, FormatReport, ScanReport, Severity
 from gguf_shield.provenance.registry import verify_repository
 
@@ -89,6 +91,7 @@ def _scan_directory_bundle(
     tensor_count = 0
     root_resolved = target.resolve()
     seen_realpaths: set[Path] = set()
+    tokenizer_summaries: dict[Path, dict[str, dict[str, Any]]] = {}
     entries_seen = 0
 
     for child in sorted(target.rglob("*")):
@@ -193,11 +196,15 @@ def _scan_directory_bundle(
         elif is_bundle_file(child):
             total_size += child.stat().st_size
             scanned_files.append(rel)
-            scan_single_companion(child, rel, findings, templates, custom_registry=custom_registry)
+            summary = scan_single_companion(child, rel, findings, templates, custom_registry=custom_registry)
+            if isinstance(summary, dict) and "kind" in summary:
+                tokenizer_summaries.setdefault(child.parent.resolve(), {})[str(summary["kind"])] = summary
         elif is_deps_manifest(child):
             total_size += child.stat().st_size
             scanned_files.append(rel)
             findings.extend(audit_bundle_deps_file(child, rel))
+    for dir_sum in tokenizer_summaries.values():
+        audit_tokenizer_consistency(dir_sum, findings)
     return total_size, tensor_count
 
 
