@@ -132,9 +132,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_fp.add_argument("-o", "--output", default=None, help="Write fingerprint/comparison output to file")
 
     # sbom
-    p_sbom = sub.add_parser("sbom", help="Generate SPDX 3.0.1 AI Profile or canonical JSON model SBOM")
+    p_sbom = sub.add_parser("sbom", help="Generate SPDX 3.0.1, CycloneDX 1.6 ML-BOM, or canonical JSON model SBOM")
     p_sbom.add_argument("path", help="Path to .gguf or .safetensors model file")
-    p_sbom.add_argument("--format", choices=("spdx3", "json"), default="spdx3")
+    p_sbom.add_argument("--format", choices=("spdx3", "cyclonedx", "json"), default="spdx3")
     p_sbom.add_argument("--fast-hash", action="store_true", help="Bounded partial SHA-256 instead of full")
     p_sbom.add_argument("--verify-repo", default=None, help="Optional publisher/repo ref")
     p_sbom.add_argument("-o", "--output", default=None, help="Write SBOM JSON to file instead of stdout")

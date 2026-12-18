@@ -154,7 +154,14 @@ def normalize_sbom(doc: dict[str, Any]) -> dict[str, Any]:
             "finding_ids": None,
         }
 
-    raise ValueError("Unrecognized SBOM JSON format; expected SPDX 3.0.1 (@graph) or canonical model-sbom/v1")
+    if doc.get("bomFormat") == "CycloneDX":
+        from gguf_shield.sbom.cyclonedx import normalize_cyclonedx_sbom
+
+        return normalize_cyclonedx_sbom(doc)
+
+    raise ValueError(
+        "Unrecognized SBOM JSON format; expected SPDX 3.0.1 (@graph), CycloneDX 1.6, or canonical model-sbom/v1"
+    )
 
 
 def load_sbom_file(path: str | Path) -> dict[str, Any]:

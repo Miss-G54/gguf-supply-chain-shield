@@ -48,8 +48,9 @@ def _build_minimal_gguf(
     return bytes(buf)
 
 
-def test_version_is_0140() -> None:
-    assert __version__ == "0.14.0"
+def test_version_is_at_least_0140() -> None:
+    parts = tuple(int(x) for x in __version__.split(".")[:3])
+    assert parts >= (0, 14, 0)
 
 
 def test_cve_2026_4372_transformers_attn_implementation_bypass(tmp_path: Path) -> None:

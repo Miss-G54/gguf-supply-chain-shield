@@ -253,18 +253,36 @@ def _fold_inner(node: nodes.Node | None, bindings: dict[str, Any], depth: int) -
             return base[node.attr]
         return _UNRESOLVED
 
+    if isinstance(node, nodes.Call) and isinstance(node.node, nodes.Name):
+        cname = node.node.name
+        if cname == "dict" and not node.args and len(node.kwargs) <= MAX_FOLD_LIST_LEN:
+            mapping: dict[Any, Any] = {}
+            for kw in node.kwargs:
+                kv = _fold_inner(kw.value, bindings, depth + 1)
+                if kv is _UNRESOLVED:
+                    return _UNRESOLVED
+                mapping[kw.key] = kv
+            return mapping
+        return _UNRESOLVED
+
     if isinstance(node, nodes.Call) and isinstance(node.node, nodes.Getattr):
         recv = _fold_inner(node.node.node, bindings, depth + 1)
         mname = node.node.attr
-        if isinstance(recv, dict) and mname == "get" and not node.kwargs and 1 <= len(node.args) <= 2:
-            cargs = [_fold_inner(a, bindings, depth + 1) for a in node.args]
-            if any(a is _UNRESOLVED for a in cargs):
+        if isinstance(recv, dict):
+            if mname == "keys" and not node.args and not node.kwargs:
+                return list(recv.keys())
+            if mname == "values" and not node.args and not node.kwargs:
+                return list(recv.values())
+            if mname == "get" and not node.kwargs and 1 <= len(node.args) <= 2:
+                cargs = [_fold_inner(a, bindings, depth + 1) for a in node.args]
+                if any(a is _UNRESOLVED for a in cargs):
+                    return _UNRESOLVED
+                key = cargs[0]
+                if isinstance(key, (str, int, float, bool)):
+                    if key in recv:
+                        return recv[key]
+                    return cargs[1] if len(cargs) == 2 else None
                 return _UNRESOLVED
-            key = cargs[0]
-            if isinstance(key, (str, int, float, bool)):
-                if key in recv:
-                    return recv[key]
-                return cargs[1] if len(cargs) == 2 else None
             return _UNRESOLVED
         if isinstance(recv, str):
             cargs = [_fold_inner(a, bindings, depth + 1) for a in node.args]
@@ -297,7 +315,7 @@ def _fold_inner(node: nodes.Node | None, bindings: dict[str, Any], depth: int) -
             if mname == "split" and (not cargs or (len(cargs) == 1 and isinstance(cargs[0], str))):
                 parts = recv.split(cargs[0]) if cargs else recv.split()
                 return parts if len(parts) <= MAX_FOLD_LIST_LEN else _UNRESOLVED
-            if mname == "join" and len(cargs) == 1 and isinstance(cargs[0], (list, str)):
+            if mname == "join" and len(cargs) == 1 and isinstance(cargs[0], (list, str, dict)):
                 joined = recv.join(str(x) for x in cargs[0])
                 return joined if len(joined) <= MAX_FOLD_STRING_LEN else _UNRESOLVED
             if (
@@ -323,6 +341,8 @@ def _fold_inner(node: nodes.Node | None, bindings: dict[str, Any], depth: int) -
                 return target[::-1]
             if isinstance(target, list):
                 return list(reversed(target))
+            if isinstance(target, dict):
+                return list(reversed(list(target.keys())))
             return _UNRESOLVED
 
         if fname == "join":
@@ -331,7 +351,7 @@ def _fold_inner(node: nodes.Node | None, bindings: dict[str, Any], depth: int) -
                 if not isinstance(fargs[0], str):
                     return _UNRESOLVED
                 sep = fargs[0]
-            if isinstance(target, list):
+            if isinstance(target, (list, dict)):
                 joined = sep.join(str(x) for x in target)
                 return joined if len(joined) <= MAX_FOLD_STRING_LEN else _UNRESOLVED
             if isinstance(target, str):
@@ -358,8 +378,14 @@ def _fold_inner(node: nodes.Node | None, bindings: dict[str, Any], depth: int) -
             return target[0]
         if fname == "last" and isinstance(target, (list, str)) and target:
             return target[-1]
-        if fname == "list" and isinstance(target, str) and len(target) <= MAX_FOLD_LIST_LEN:
-            return list(target)
+        if fname == "list":
+            if isinstance(target, str) and len(target) <= MAX_FOLD_LIST_LEN:
+                return list(target)
+            if isinstance(target, dict) and len(target) <= MAX_FOLD_LIST_LEN:
+                return list(target.keys())
+            if isinstance(target, list) and len(target) <= MAX_FOLD_LIST_LEN:
+                return list(target)
+            return _UNRESOLVED
         if fname == "capitalize" and isinstance(target, str):
             return target.capitalize()
         if fname == "title" and isinstance(target, str):

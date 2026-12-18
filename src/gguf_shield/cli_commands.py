@@ -29,6 +29,7 @@ from gguf_shield.reporters.formatters import (
 from gguf_shield.reporters.sarif import report_to_sarif
 from gguf_shield.sandbox.docker_aquarium import DockerAquarium
 from gguf_shield.sandbox.runner import run_behavioral_probe
+from gguf_shield.sbom.cyclonedx import generate_cyclonedx_sbom
 from gguf_shield.sbom.diff import diff_sboms, format_sbom_diff_text, load_sbom_file
 from gguf_shield.sbom.spdx3 import generate_canonical_sbom, generate_spdx3_sbom
 from gguf_shield.scanner import inspect_model_file, scan_model
@@ -290,11 +291,12 @@ def cmd_fingerprint(args: argparse.Namespace) -> int:
 
 def cmd_sbom(args: argparse.Namespace) -> int:
     report = scan_model(args.path, verify_repo=args.verify_repo)
-    doc = (
-        generate_spdx3_sbom(report, fast_hash=args.fast_hash)
-        if args.format == "spdx3"
-        else generate_canonical_sbom(report, fast_hash=args.fast_hash)
-    )
+    if args.format == "spdx3":
+        doc = generate_spdx3_sbom(report, fast_hash=args.fast_hash)
+    elif args.format == "cyclonedx":
+        doc = generate_cyclonedx_sbom(report, fast_hash=args.fast_hash)
+    else:
+        doc = generate_canonical_sbom(report, fast_hash=args.fast_hash)
     write_output(json.dumps(doc, indent=2, ensure_ascii=False), args.output)
     return 0
 
