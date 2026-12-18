@@ -196,7 +196,11 @@ def cmd_scan_remote(args: argparse.Namespace) -> int:
 
 
 def cmd_probe(args: argparse.Namespace) -> int:
-    if args.docker:
+    if getattr(args, "replay", None):
+        from gguf_shield.sandbox.replay import replay_probe_transcript
+
+        report = replay_probe_transcript(args.replay, strict=args.strict)
+    elif args.docker:
         with DockerAquarium(
             args.docker,
             image=args.docker_image,

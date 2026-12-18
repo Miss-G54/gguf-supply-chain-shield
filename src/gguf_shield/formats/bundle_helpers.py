@@ -9,6 +9,7 @@ from typing import Any
 from gguf_shield.analyzers.lora_audit import audit_peft_adapter_config, is_adapter_config_name
 from gguf_shield.analyzers.remote_code_ast import analyze_python_file
 from gguf_shield.analyzers.template_ast import analyze_chat_template
+from gguf_shield.formats.gguf_cve_guards import scan_hf_attn_config
 from gguf_shield.formats.modelfile_scanner import scan_modelfile_file
 from gguf_shield.models import Finding, Severity
 
@@ -71,20 +72,32 @@ def _oversize_finding(rel: str, exc: OversizeBundleFileError) -> Finding:
     )
 
 
+_JSON_TEMPLATE_KEYS = (
+    "chat_template",
+    "rerank_template",
+    "default_chat_template",
+    "prompt_template",
+    "tool_template",
+    "system_template",
+    "additional_chat_templates",
+)
+
+
 def _extract_json_templates(data: dict[str, Any], prefix: str) -> dict[str, str]:
     out: dict[str, str] = {}
-    raw = data.get("chat_template")
-    if isinstance(raw, str) and raw.strip():
-        out[f"{prefix}:chat_template"] = raw
-    elif isinstance(raw, list):
-        for idx, item in enumerate(raw):
-            if isinstance(item, dict) and isinstance(item.get("template"), str):
-                tname = str(item.get("name") or f"item{idx}")
-                out[f"{prefix}:chat_template[{tname}]"] = item["template"]
-    elif isinstance(raw, dict):
-        for k, v in raw.items():
-            if isinstance(v, str):
-                out[f"{prefix}:chat_template[{k}]"] = v
+    for tkey in _JSON_TEMPLATE_KEYS:
+        raw = data.get(tkey)
+        if isinstance(raw, str) and raw.strip():
+            out[f"{prefix}:{tkey}"] = raw
+        elif isinstance(raw, list):
+            for idx, item in enumerate(raw):
+                if isinstance(item, dict) and isinstance(item.get("template"), str):
+                    tname = str(item.get("name") or f"item{idx}")
+                    out[f"{prefix}:{tkey}[{tname}]"] = item["template"]
+        elif isinstance(raw, dict):
+            for k, v in raw.items():
+                if isinstance(v, str) and v.strip():
+                    out[f"{prefix}:{tkey}[{k}]"] = v
     return out
 
 
@@ -339,12 +352,13 @@ def scan_single_companion(
             )
             return
         if isinstance(data, dict):
-            if low in _TEMPLATE_JSON_NAMES:
+            if low in _TEMPLATE_JSON_NAMES or low in _CONFIG_JSON_NAMES:
                 extracted = _extract_json_templates(data, rel)
                 for tkey, tbody in sorted(extracted.items()):
                     templates[tkey] = tbody
                     findings.extend(analyze_chat_template(tbody, template_key=tkey))
             if low in _CONFIG_JSON_NAMES or low in _TEMPLATE_JSON_NAMES:
                 scan_automap(data, rel, findings)
+                scan_hf_attn_config(data, rel, findings)
             if is_adapter:
                 findings.extend(audit_peft_adapter_config(data, rel, custom_registry=custom_registry))

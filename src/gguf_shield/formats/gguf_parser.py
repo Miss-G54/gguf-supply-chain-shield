@@ -11,6 +11,11 @@ from gguf_shield.formats.gguf_bounds import (
     validate_alignment,
     validate_split_metadata,
 )
+from gguf_shield.formats.gguf_cve_guards import (
+    is_jinja_template_metadata_key,
+    validate_tensor_integer_bounds,
+    validate_vision_projector_metadata,
+)
 from gguf_shield.formats.gguf_types import (
     GGUF_MAGIC,
     GGUF_TYPE_ARRAY,
@@ -148,7 +153,7 @@ def inspect_gguf_stream(fh: BinaryIO, file_size: int, *, label: str = "<stream>"
             )
         metadata[key] = val
 
-        is_tpl_key = "chat_template" in key.lower()
+        is_tpl_key = is_jinja_template_metadata_key(key)
         if is_tpl_key and reader.last_truncated_len > MAX_STRING_STORE_BYTES:
             findings.append(
                 Finding(
@@ -176,6 +181,7 @@ def inspect_gguf_stream(fh: BinaryIO, file_size: int, *, label: str = "<stream>"
 
     alignment = validate_alignment(metadata, findings)
     is_sharded, split_no, split_count = validate_split_metadata(metadata, findings)
+    validate_vision_projector_metadata(metadata, findings)
 
     tensors: list[TensorInfo] = []
     seen_names: set[str] = set()
@@ -209,6 +215,7 @@ def inspect_gguf_stream(fh: BinaryIO, file_size: int, *, label: str = "<stream>"
         offset = reader.read_u64()
 
         dtype_name, nbytes, known, err_msg = compute_ggml_nbytes(dims, ggml_type)
+        validate_tensor_integer_bounds(tname, dims, offset, nbytes, findings)
         if not known:
             unknown_types.add(ggml_type)
         elif err_msg:

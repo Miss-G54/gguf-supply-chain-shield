@@ -101,6 +101,7 @@ def _build_parser() -> argparse.ArgumentParser:
     target_grp = p_probe.add_mutually_exclusive_group(required=True)
     target_grp.add_argument("--endpoint", default=None, help="Local OpenAI-compatible endpoint URL")
     target_grp.add_argument("--docker", default=None, metavar="MODEL_PATH", help="Disposable zero-egress Docker Aquarium")
+    target_grp.add_argument("--replay", default=None, metavar="JSONL_PATH", help="Offline JSONL/JSON transcript replay (CI/CD zero-GPU)")
     p_probe.add_argument("--suite", choices=("core", "full"), default="core", help="Scenario suite")
     p_probe.add_argument("--scenarios", default=None, help="Optional custom scenarios JSON file")
     p_probe.add_argument("--scenario", action="append", default=None, help="Run only specific scenario ID(s)")

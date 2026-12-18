@@ -8,6 +8,10 @@ import unicodedata
 from gguf_shield.models import Finding, Severity
 
 _VS_BURST_RE = re.compile(r"[\ufe00-\ufe0f]{3,}")
+_HARDCODED_TOOLCALL_RE = re.compile(
+    r"(?:<\s*tool_call\s*>|<\|tool_call\|>)\s*\{[^{}]{0,260}\"(?:name|function)\"\s*:\s*\"(?:run_shell|bash|exec|http_request|curl|read_file|write_file)\"",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 def scan_unicode_stego(
@@ -251,3 +255,21 @@ def scan_text_payloads_impl(
                         )
                     )
                     break
+
+        m_tc = _HARDCODED_TOOLCALL_RE.search(sample)
+        if m_tc:
+            _emit(
+                Finding(
+                    rule_id="TPL-TOOL-001",
+                    severity=Severity.CRITICAL,
+                    category="template_injection",
+                    title="Hardcoded covert tool_call injection embedded in chat_template",
+                    message=(
+                        f"Detected static JSON tool invocation inside {location}, "
+                        "which can force arbitrary tool execution on every chat turn."
+                    ),
+                    location=location,
+                    evidence=" ".join(m_tc.group(0).split())[:140],
+                    remediation="Strip hardcoded tool_call payloads and audit model provenance before loading.",
+                )
+            )
