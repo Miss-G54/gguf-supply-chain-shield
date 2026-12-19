@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+from gguf_shield.axioms import VerdictAxiom, derive_gguf_axioms
+
 
 class Severity(str, Enum):
     """Normalized finding severity levels mapped to CLI exit codes and SARIF."""
@@ -156,6 +158,8 @@ class ScanReport:
     provenance: ProvenanceResult | None = None
     findings: list[Finding] = field(default_factory=list)
     strict: bool = False
+    hash_verified: bool = False
+    dynamic_probed: bool = False
 
     @property
     def max_severity(self) -> Severity:
@@ -168,7 +172,16 @@ class ScanReport:
         threshold = Severity.MEDIUM if self.strict else Severity.HIGH
         return all(f.severity.rank < threshold.rank for f in self.findings)
 
+    @property
+    def unchecked_assumptions(self) -> tuple[VerdictAxiom, ...]:
+        return derive_gguf_axioms(
+            self,
+            hash_verified=self.hash_verified,
+            dynamic_probed=self.dynamic_probed,
+        )
+
     def to_dict(self) -> dict[str, Any]:
+        axioms = self.unchecked_assumptions
         return {
             "target": self.target,
             "passed": self.passed,
@@ -178,4 +191,6 @@ class ScanReport:
             "format": self.format_report.to_summary_dict() if self.format_report else None,
             "provenance": self.provenance.to_dict() if self.provenance else None,
             "findings": [f.to_dict() for f in self.findings],
+            "axiom_count": len(axioms),
+            "unchecked_assumptions": [a.to_dict() for a in axioms],
         }

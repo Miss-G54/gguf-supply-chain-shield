@@ -16,7 +16,7 @@ from gguf_shield.formats.safetensors_parser import inspect_safetensors
 from gguf_shield.formats.skops_scanner import inspect_skops, is_skops_artifact
 from gguf_shield.formats.tf_savedmodel_scanner import inspect_tf_savedmodel, is_tf_savedmodel_artifact
 from gguf_shield.formats.tokenizer_scanner import inspect_tokenizer, is_standalone_tokenizer_file
-from gguf_shield.models import FormatReport, ScanReport
+from gguf_shield.models import FormatReport, ScanReport, Severity
 from gguf_shield.provenance.hf_hub import fetch_hf_model_hashes, resolve_hf_file_sha256
 from gguf_shield.provenance.integrity import verify_model_sha256
 from gguf_shield.provenance.registry import verify_repository
@@ -188,6 +188,7 @@ def scan_model(
             hf_filename=hf_filename,
         ).sha256
 
+    hash_verified = False
     if expected_sha256 is not None or hash_manifest is not None or hf_sha256 is not None:
         _, hash_findings = verify_model_sha256(
             file_path,
@@ -196,6 +197,7 @@ def scan_model(
             hf_sha256=hf_sha256,
         )
         findings.extend(hash_findings)
+        hash_verified = not any(f.severity.rank >= Severity.HIGH.rank for f in hash_findings)
 
     seen_findings = {(f.rule_id, f.location, f.evidence) for f in findings}
     for sec_ref in secondary_refs:
@@ -216,4 +218,5 @@ def scan_model(
         provenance=provenance,
         findings=findings,
         strict=strict,
+        hash_verified=hash_verified,
     )

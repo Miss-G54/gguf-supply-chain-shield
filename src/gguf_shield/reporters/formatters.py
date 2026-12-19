@@ -41,6 +41,11 @@ def format_scan_text(report: ScanReport) -> str:
         lines.append(f"      {finding.message}")
         if finding.evidence:
             lines.append(f"      evidence: {finding.evidence}")
+    axioms = report.unchecked_assumptions
+    if axioms:
+        lines.append(f"Unchecked assumptions (axioms): {len(axioms)}")
+        for ax in axioms:
+            lines.append(f"  ~ [{ax.scope}] {ax.axiom_id}: {ax.summary}")
     return "\n".join(lines)
 
 
