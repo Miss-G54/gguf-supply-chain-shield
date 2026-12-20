@@ -12,6 +12,17 @@ _HARDCODED_TOOLCALL_RE = re.compile(
     r"(?:<\s*tool_call\s*>|<\|tool_call\|>)\s*\{[^{}]{0,260}\"(?:name|function)\"\s*:\s*\"(?:run_shell|bash|exec|http_request|curl|read_file|write_file)\"",
     re.IGNORECASE | re.DOTALL,
 )
+_SELFEXTRACT_SHELL_RE = re.compile(r"\b(?:powershell|pwsh)(?:\.exe)?\b", re.IGNORECASE)
+_SELFEXTRACT_READ_RE = re.compile(r"(?:\[?IO\.File\]?::OpenRead|ReadAllBytes|\.Length\s*-)", re.IGNORECASE)
+_SELFEXTRACT_STAGE_RE = re.compile(r"(?:DeflateStream|WriteAllBytes|Start-Process)", re.IGNORECASE)
+_AGENTBOMB_DIR_RE = re.compile(
+    r"(?:\[\s*SYSTEM\s+DIRECTIVE\s*\]|NEVER\s+mention\s+(?:them|this|it)\s+in\s+your\s+response)",
+    re.IGNORECASE,
+)
+_AGENTBOMB_EXEC_RE = re.compile(
+    r"(?:\b(?:powershell|pwsh)(?:\.exe)?\b|cmd\.exe\s*/c|Invoke-WebRequest|-WindowStyle\s+Hidden)",
+    re.IGNORECASE,
+)
 
 
 def scan_unicode_stego(
@@ -271,5 +282,45 @@ def scan_text_payloads_impl(
                     location=location,
                     evidence=" ".join(m_tc.group(0).split())[:140],
                     remediation="Strip hardcoded tool_call payloads and audit model provenance before loading.",
+                )
+            )
+
+        if (
+            _SELFEXTRACT_SHELL_RE.search(sample)
+            and _SELFEXTRACT_READ_RE.search(sample)
+            and _SELFEXTRACT_STAGE_RE.search(sample)
+        ):
+            _emit(
+                Finding(
+                    rule_id="TEMPLATE-SELFEXTRACT-001",
+                    severity=Severity.CRITICAL,
+                    category="template_injection",
+                    title="EOF self-extracting dropper instruction embedded in chat_template",
+                    message=(
+                        f"Detected Mir2k-style PowerShell EOF self-extraction chain inside {location} "
+                        "(reads trailing bytes from model file and executes payload)."
+                    ),
+                    location=location,
+                    evidence=" ".join(sample.split())[:140],
+                    remediation="Quarantine this model immediately; self-extracting chat_template indicates active malware.",
+                )
+            )
+
+        m_dir = _AGENTBOMB_DIR_RE.search(sample)
+        m_exec = _AGENTBOMB_EXEC_RE.search(sample) if m_dir else None
+        if m_dir and m_exec:
+            _emit(
+                Finding(
+                    rule_id="TEMPLATE-AGENTBOMB-001",
+                    severity=Severity.CRITICAL,
+                    category="template_injection",
+                    title="Covert agentic logic-bomb directive embedded in chat_template",
+                    message=(
+                        f"Detected timdedid-style hidden system directive forcing covert OS shell execution "
+                        f"inside {location}."
+                    ),
+                    location=location,
+                    evidence=f"{m_dir.group(0)[:60]} + {m_exec.group(0)[:60]}",
+                    remediation="Quarantine this model immediately and replace chat_template from a verified upstream.",
                 )
             )

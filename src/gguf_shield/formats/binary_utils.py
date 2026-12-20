@@ -294,6 +294,17 @@ def inspect_trailing_eof(
         if tail_matched:
             return tail_matched
 
+    from gguf_shield.formats.eof_deflate_probe import probe_eof_deflate_and_filler
+
+    deep_matched = probe_eof_deflate_and_filler(
+        fh,
+        declared_eof,
+        file_size,
+        rule_prefix=rule_prefix,
+    )
+    if deep_matched:
+        return deep_matched
+
     active_sample = sample
     active_off = declared_eof
     if all(b == 0 for b in sample):

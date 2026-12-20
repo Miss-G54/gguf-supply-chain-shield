@@ -25,6 +25,8 @@ _ADAPTER_TENSOR_RE = re.compile(
     r"(?:^|[._/-])(lora[_-]?[ab]|dora|ia3|adapter|delta[_-]?weight)(?:$|[._/-])",
     re.IGNORECASE,
 )
+_LAYER_ATTN_RE = re.compile(r"(?:blk|layers?)\.(\d+)\..*(?:attn|self_attn)", re.IGNORECASE)
+_LAYER_FFN_RE = re.compile(r"(?:blk|layers?)\.(\d+)\..*(?:ffn|mlp)", re.IGNORECASE)
 
 
 def _shannon_entropy(data: bytes) -> float:
@@ -295,6 +297,44 @@ def compare_fingerprints(
                     ),
                 )
             )
+            # KeySpec-like attention-only middle-layer drift advisory (arXiv:2612.28786v1)
+            attn_mod_layers: set[int] = set()
+            ffn_present_layers: set[int] = set()
+            ffn_mod_layers: set[int] = set()
+            mismatched_set = set(mismatched)
+            for s in target.anchor_samples:
+                tname = str(s.get("name", ""))
+                if tname not in base_samples:
+                    continue
+                m_a = _LAYER_ATTN_RE.search(tname)
+                if m_a and tname in mismatched_set:
+                    attn_mod_layers.add(int(m_a.group(1)))
+                m_f = _LAYER_FFN_RE.search(tname)
+                if m_f:
+                    lidx = int(m_f.group(1))
+                    ffn_present_layers.add(lidx)
+                    if tname in mismatched_set:
+                        ffn_mod_layers.add(lidx)
+            asym_layers = sorted(lidx for lidx in attn_mod_layers if lidx in ffn_present_layers and lidx not in ffn_mod_layers)
+            if len(asym_layers) >= 3:
+                findings.append(
+                    Finding(
+                        rule_id="DIFF-ATTN-ASYM-001",
+                        severity=Severity.MEDIUM,
+                        category="fingerprint",
+                        title="Attention-only layer drift with frozen MLP/FFN (KeySpec-like asymmetry)",
+                        message=(
+                            f"Detected {len(asym_layers)} transformer layer(s) with modified attention weights "
+                            f"and zero MLP/FFN change vs baseline: layers {asym_layers[:8]}."
+                        ),
+                        location=target.path,
+                        evidence=f"asym_layers={asym_layers[:8]}",
+                        remediation=(
+                            "Verify whether an attention-only LoRA was intended; otherwise audit with "
+                            "behavioral canary probing for covert weight channels (arXiv:2612.28786v1)."
+                        ),
+                    )
+                )
 
     if target.logit_fingerprint and baseline.logit_fingerprint:
         findings.extend(

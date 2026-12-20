@@ -1,6 +1,7 @@
 """Hugging Face model directory, standalone template/config, and Ollama Modelfile scanner."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,11 @@ from gguf_shield.models import Finding, FormatReport, ScanReport, Severity
 from gguf_shield.provenance.registry import verify_repository
 
 DEFAULT_MAX_BUNDLE_FILES = 10_000
+_BUNDLE_SECRET_KEY_RE = re.compile(
+    r"(?:^|/)(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:[-_]sk)?)$|\.(?:pem|key|ppk|p12|pfx|kdbx)$",
+    re.IGNORECASE,
+)
+_BUNDLE_PARTIAL_RE = re.compile(r"\.(?:incomplete|part)$", re.IGNORECASE)
 
 __all__ = [
     "DEFAULT_MAX_BUNDLE_FILES",
@@ -119,6 +125,36 @@ def _scan_directory_bundle(
         seen_realpaths.add(resolved)
 
         low = child.name.lower()
+        if _BUNDLE_SECRET_KEY_RE.search(rel):
+            scanned_files.append(rel)
+            findings.append(
+                Finding(
+                    rule_id="BUNDLE-SECRET-001",
+                    severity=Severity.HIGH,
+                    category="supply_chain_hygiene",
+                    title=f"Private key or credential vault bundled in model directory ({rel})",
+                    message=f"Model directory contains sensitive key/credential artifact `{rel}`.",
+                    location=rel,
+                    evidence=rel,
+                    remediation="Remove leaked private keys/keystores and rotate compromised credentials.",
+                )
+            )
+            continue
+        if _BUNDLE_PARTIAL_RE.search(rel):
+            scanned_files.append(rel)
+            findings.append(
+                Finding(
+                    rule_id="BUNDLE-SECRET-001",
+                    severity=Severity.MEDIUM,
+                    category="supply_chain_hygiene",
+                    title=f"Incomplete or partial download artifact in model directory ({rel})",
+                    message=f"Model directory contains unfinished transfer artifact `{rel}`.",
+                    location=rel,
+                    evidence=rel,
+                    remediation="Re-download or verify model bundle integrity before loading.",
+                )
+            )
+            continue
         if low.endswith(".gguf"):
             fr = inspect_gguf(child)
             total_size += fr.file_size
