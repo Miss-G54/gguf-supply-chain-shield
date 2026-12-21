@@ -186,7 +186,7 @@ def validate_and_resolve_url(
     pinned: list[str] = []
     for info in infos:
         sockaddr = info[4]
-        if not sockaddr:
+        if len(sockaddr) == 0:
             continue
         ip_text = str(sockaddr[0])
         if _is_forbidden_ip(ip_text):
@@ -221,13 +221,14 @@ def validate_remote_url(
 def _make_pinned_http_cls(pinned_ips: tuple[str, ...]) -> type[http.client.HTTPConnection]:
     class _PinnedHTTPConnection(http.client.HTTPConnection):
         def connect(self) -> None:
-            if self._tunnel_host or not pinned_ips:
+            if getattr(self, "_tunnel_host", None) or not pinned_ips:
                 super().connect()
                 return
             last_err: OSError | None = None
+            src_addr = getattr(self, "source_address", None)
             for ip in pinned_ips:
                 try:
-                    self.sock = socket.create_connection((ip, self.port), self.timeout, self.source_address)
+                    self.sock = socket.create_connection((ip, self.port), self.timeout, src_addr)
                     return
                 except OSError as exc:
                     last_err = exc
@@ -239,18 +240,22 @@ def _make_pinned_http_cls(pinned_ips: tuple[str, ...]) -> type[http.client.HTTPC
 def _make_pinned_https_cls(pinned_ips: tuple[str, ...]) -> type[http.client.HTTPSConnection]:
     class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         def connect(self) -> None:
-            if self._tunnel_host or not pinned_ips:
+            if getattr(self, "_tunnel_host", None) or not pinned_ips:
                 super().connect()
                 return
             last_err: OSError | None = None
+            src_addr = getattr(self, "source_address", None)
+            ssl_ctx = getattr(self, "_context", None)
+            if ssl_ctx is None:
+                raise OSError("Missing SSL context on HTTPSConnection")
             for ip in pinned_ips:
                 try:
-                    raw_sock = socket.create_connection((ip, self.port), self.timeout, self.source_address)
+                    raw_sock = socket.create_connection((ip, self.port), self.timeout, src_addr)
                 except OSError as exc:
                     last_err = exc
                     continue
                 try:
-                    self.sock = self._context.wrap_socket(raw_sock, server_hostname=self.host)
+                    self.sock = ssl_ctx.wrap_socket(raw_sock, server_hostname=self.host)
                     return
                 except Exception:
                     raw_sock.close()
@@ -295,7 +300,7 @@ def build_pinned_opener(
 
         class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
             def https_open(self, req: urllib.request.Request) -> Any:
-                return self.do_open(https_cls, req, context=self._context)
+                return self.do_open(https_cls, req, context=getattr(self, "_context", None))
 
         handlers.extend([urllib.request.ProxyHandler({}), _PinnedHTTPHandler(), _PinnedHTTPSHandler()])
     return urllib.request.build_opener(*handlers)

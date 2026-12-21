@@ -323,7 +323,10 @@ def inspect_skops(path: str | Path, *, display_location: str | None = None) -> F
                         )
                     )
                     if info.file_size <= _MAX_PKL_MEMBER_BYTES:
-                        findings.extend(_scan_pickle_bytes(zf.read(info), f"{loc}:{info.filename}"))
+                        pkl_findings, _, _, _ = _scan_pickle_bytes(
+                            zf.read(info), f"{loc}:{info.filename}"
+                        )
+                        findings.extend(pkl_findings)
                 elif low.endswith(_EXEC_EXTS):
                     findings.append(
                         Finding(

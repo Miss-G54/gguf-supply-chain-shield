@@ -4,10 +4,19 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+from collections.abc import Mapping
 from pathlib import Path
-from typing import BinaryIO
+from typing import Protocol
 
 from gguf_shield.models import Finding, Severity
+
+
+class SeekableBinaryStream(Protocol):
+    """Minimal seekable binary stream protocol satisfied by BinaryIO and HTTPRangeReader."""
+
+    def read(self, size: int = -1, /) -> bytes: ...
+    def seek(self, offset: int, whence: int = 0, /) -> int: ...
+    def tell(self) -> int: ...
 
 MAX_TAIL_SAMPLE_BYTES = 65_536
 HASH_CHUNK_BYTES = 1024 * 1024  # 1 MiB streaming chunks
@@ -72,7 +81,7 @@ def _match_exec_or_payload(
     tag: str,
     category: str,
     region_desc: str,
-    extra_meta: dict[str, int | str],
+    extra_meta: Mapping[str, int | float | str],
 ) -> list[Finding]:
     """Scan a binary byte window for executable magics or suspicious command strings."""
     findings: list[Finding] = []
@@ -130,7 +139,7 @@ def _match_exec_or_payload(
 
 
 def inspect_slack_gap(
-    fh: BinaryIO,
+    fh: SeekableBinaryStream,
     start_offset: int,
     byte_length: int,
     *,
@@ -156,7 +165,7 @@ def inspect_slack_gap(
 
     nonzero = len(sample) - sample.count(0)
     ent = shannon_entropy(sample)
-    extra_meta: dict[str, int | str] = {
+    extra_meta: dict[str, int | float | str] = {
         "region": region,
         "start_offset": sample_offset,
         "byte_length": byte_length,
@@ -197,7 +206,7 @@ def inspect_slack_gap(
 
 
 def inspect_trailing_exec_only(
-    fh: BinaryIO,
+    fh: SeekableBinaryStream,
     declared_eof: int,
     file_size: int,
     rule_prefix: str,
@@ -242,7 +251,7 @@ def inspect_trailing_exec_only(
 
 
 def inspect_trailing_eof(
-    fh: BinaryIO,
+    fh: SeekableBinaryStream,
     declared_eof: int,
     file_size: int,
     alignment_slack: int,

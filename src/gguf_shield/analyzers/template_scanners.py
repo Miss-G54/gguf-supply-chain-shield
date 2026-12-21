@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import re
 import unicodedata
+from collections.abc import Callable
 
 from gguf_shield.models import Finding, Severity
 
@@ -60,7 +61,7 @@ def scan_unicode_stego(
     vs_supp = [ch for ch in template if 0xE0100 <= ord(ch) <= 0xE01EF]
     vs_burst = _VS_BURST_RE.search(template)
     if len(vs_supp) >= 2 or vs_burst is not None:
-        count = len(vs_supp) if vs_supp else len(vs_burst.group(0))  # type: ignore[union-attr]
+        count = len(vs_supp) if vs_supp else (len(vs_burst.group(0)) if vs_burst is not None else 0)
         findings.append(
             Finding(
                 rule_id="TPL-UNI-005",
@@ -149,7 +150,7 @@ def scan_text_payloads_impl(
     *,
     in_conditional_trigger: bool,
     seen_keys: set[tuple[str, str]] | None,
-    strip_fn: object,
+    strip_fn: Callable[[str], str] | None,
     shell_patterns: tuple[tuple[re.Pattern[str], str], ...],
     injection_patterns: tuple[tuple[re.Pattern[str], str], ...],
     url_pattern: re.Pattern[str],

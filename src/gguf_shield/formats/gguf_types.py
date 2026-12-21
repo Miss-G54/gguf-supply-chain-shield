@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import os
 import struct
-from typing import Any, BinaryIO
+from typing import Any
+
+from gguf_shield.formats.binary_utils import SeekableBinaryStream
 
 GGUF_MAGIC = b"GGUF"
 SUPPORTED_VERSIONS = (2, 3)
@@ -91,7 +93,7 @@ class GGUFFormatError(ValueError):
 class BoundedGGUFReader:
     """Zero-copy GGUF reader enforcing strict remaining-byte and DoS invariants."""
 
-    def __init__(self, fh: BinaryIO, file_size: int) -> None:
+    def __init__(self, fh: SeekableBinaryStream, file_size: int) -> None:
         self.fh = fh
         self.file_size = file_size
         self._array_work_items = 0

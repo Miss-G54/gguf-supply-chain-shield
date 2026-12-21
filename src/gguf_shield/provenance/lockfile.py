@@ -54,8 +54,8 @@ def generate_lockfile(
         raise FileNotFoundError(f"Lockfile target not found: {root}")
 
     if root.is_file():
-        digest, size = compute_file_sha256(root, fast_hash=False)
-        return [LockEntry(path=root.name, sha256=digest, size=size)]
+        digest, _ = compute_file_sha256(root, fast_hash=False)
+        return [LockEntry(path=root.name, sha256=digest, size=root.stat().st_size)]
 
     root_resolved = root.resolve()
     files: list[Path] = []
@@ -75,9 +75,13 @@ def generate_lockfile(
 
     entries = []
     for file_path in files:
-        digest, size = compute_file_sha256(file_path, fast_hash=False)
+        digest, _ = compute_file_sha256(file_path, fast_hash=False)
         entries.append(
-            LockEntry(path=file_path.relative_to(root).as_posix(), sha256=digest, size=size)
+            LockEntry(
+                path=file_path.relative_to(root).as_posix(),
+                sha256=digest,
+                size=file_path.stat().st_size,
+            )
         )
     return entries
 

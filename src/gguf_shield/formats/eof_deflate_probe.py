@@ -7,9 +7,12 @@ using strictly stdlib `zlib` with hard zip-bomb memory caps.
 from __future__ import annotations
 
 import zlib
-from typing import BinaryIO
+from typing import TYPE_CHECKING
 
 from gguf_shield.models import Finding, Severity
+
+if TYPE_CHECKING:
+    from gguf_shield.formats.binary_utils import SeekableBinaryStream
 
 MAX_DEFLATE_INPUT_BYTES = 262_144  # 256 KiB compressed read cap
 MAX_DEFLATE_OUTPUT_BYTES = 262_144  # 256 KiB decompressed cap (zip-bomb guard)
@@ -58,7 +61,7 @@ def _is_uniform_filler(chunk: bytes) -> bool:
 
 
 def probe_eof_deflate_and_filler(
-    fh: BinaryIO,
+    fh: SeekableBinaryStream,
     declared_eof: int,
     file_size: int,
     *,

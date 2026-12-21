@@ -1,9 +1,10 @@
 """GGUF alignment, split-shard, tensor interval, slack-gap, and EOF bounds validation."""
 from __future__ import annotations
 
-from typing import Any, BinaryIO
+from typing import Any
 
 from gguf_shield.formats.binary_utils import (
+    SeekableBinaryStream,
     align_up,
     inspect_slack_gap,
     inspect_trailing_eof,
@@ -80,7 +81,7 @@ def validate_split_metadata(
 
 
 def analyze_tensor_layout(
-    fh: BinaryIO,
+    fh: SeekableBinaryStream,
     *,
     tensors: list[TensorInfo],
     header_end: int,

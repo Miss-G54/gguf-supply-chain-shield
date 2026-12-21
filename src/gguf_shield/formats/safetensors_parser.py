@@ -4,10 +4,14 @@ from __future__ import annotations
 import json
 import struct
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any
 
 from gguf_shield.analyzers.template_rules import scan_text_payloads, scan_unicode_stego
-from gguf_shield.formats.binary_utils import inspect_slack_gap, inspect_trailing_eof
+from gguf_shield.formats.binary_utils import (
+    SeekableBinaryStream,
+    inspect_slack_gap,
+    inspect_trailing_eof,
+)
 from gguf_shield.models import Finding, FormatReport, Severity, TensorInfo
 
 MAX_SAFETENSORS_HEADER_BYTES = 100 * 1024 * 1024  # 100 MiB per Hugging Face spec
@@ -120,7 +124,7 @@ def inspect_safetensors(path: str | Path) -> FormatReport:
 
 
 def inspect_safetensors_stream(
-    fh: BinaryIO, file_size: int, *, label: str = "<stream>"
+    fh: SeekableBinaryStream, file_size: int, *, label: str = "<stream>"
 ) -> FormatReport:
     """Inspect a .safetensors seekable binary stream (local file or HTTP Range reader)."""
     findings: list[Finding] = []

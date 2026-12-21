@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any
 
 from gguf_shield.analyzers.template_rules import scan_unicode_stego
-from gguf_shield.formats.binary_utils import EXECUTABLE_MAGICS
+from gguf_shield.formats.binary_utils import EXECUTABLE_MAGICS, SeekableBinaryStream
 from gguf_shield.formats.gguf_bounds import (
     analyze_tensor_layout,
     validate_alignment,
@@ -88,7 +88,9 @@ def inspect_gguf(path: str | Path) -> FormatReport:
         return inspect_gguf_stream(fh, file_size, label=str(file_path))
 
 
-def inspect_gguf_stream(fh: BinaryIO, file_size: int, *, label: str = "<stream>") -> FormatReport:
+def inspect_gguf_stream(
+    fh: SeekableBinaryStream, file_size: int, *, label: str = "<stream>"
+) -> FormatReport:
     """Inspect a GGUF v2/v3 seekable binary stream (local file or HTTP Range reader)."""
     findings: list[Finding] = []
     reader = BoundedGGUFReader(fh, file_size)

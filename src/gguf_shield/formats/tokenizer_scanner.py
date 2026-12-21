@@ -781,7 +781,7 @@ def inspect_tokenizer(path: Path, *, display_location: str | None = None) -> For
     return FormatReport(
         path=str(path),
         file_format="hf-tokenizer",
-        format_version=1,
+        format_version="1",
         file_size=size,
         header_end=0,
         tensor_data_start=0,
