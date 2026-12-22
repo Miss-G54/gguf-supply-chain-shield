@@ -6,6 +6,7 @@ import re
 import unicodedata
 from collections.abc import Callable
 
+from gguf_shield.analyzers.template_prefill_audit import scan_agent_prefill_and_covert
 from gguf_shield.models import Finding, Severity
 
 _VS_BURST_RE = re.compile(r"[\ufe00-\ufe0f]{3,}")
@@ -325,3 +326,5 @@ def scan_text_payloads_impl(
                     remediation="Quarantine this model immediately and replace chat_template from a verified upstream.",
                 )
             )
+
+        scan_agent_prefill_and_covert(sample, location, _emit)

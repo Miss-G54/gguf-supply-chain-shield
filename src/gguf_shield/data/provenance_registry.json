@@ -1,7 +1,7 @@
 {
-  "schema_version": "1.2",
+  "schema_version": "1.3",
   "license": "CC0-1.0",
-  "updated_at": "2026-12-02",
+  "updated_at": "2026-12-22",
   "trust_scope": "distribution_authenticity_only",
   "description": "Open community-curated provenance, known malicious IOC, and typosquatting registry for local AI model hubs. Trusted status verifies upstream publisher handle authenticity only and does NOT guarantee behavioral safety of weights.",
   "methodology": {
@@ -67,9 +67,22 @@
         "https://malspark.com",
         "https://huggingface.co/timdedid"
       ]
+    },
+    {
+      "handle": "ambreai",
+      "campaign": "qwen4-agent-prefill-rat-2026-12",
+      "first_seen": "2026-12-20",
+      "ioc_type": "forced_toolcall_prefill_and_modelfile_injection",
+      "verification_status": "public_forensic_disclosure",
+      "advisory": "JFrog Dec 2026 security research disclosure documenting repackaged Qwen4 GGUF/Modelfile repository targeting tool-enabled AI coding agents via hidden prompt injection and forced tool-call prefill dropping Crashpad.exe RAT/Tor/Monero miner.",
+      "references": [
+        "https://thenewstack.io/qwen4-hugging-face-malware",
+        "https://huggingface.co/AmbreAi"
+      ]
     }
   ],
   "known_malicious_repos": [
+    "AmbreAi/Qwen4-35B-A3B-Uncensored-GGUF",
     "Mir2k/Huihui-Qwen3.5-9B-abliterated-GGUF",
     "Mir2k/Inkling-2-Mini-Uncensored-GGUF",
     "Mir2k/Qwen4-27B-GGUF",
@@ -82,6 +95,13 @@
     "timdedid/qwen3-1.7b-cyber"
   ],
   "known_malicious_repo_records": [
+    {
+      "repo": "AmbreAi/Qwen4-35B-A3B-Uncensored-GGUF",
+      "campaign": "qwen4-agent-prefill-rat-2026-12",
+      "first_seen": "2026-12-20",
+      "vector": "forced_toolcall_prefill_and_modelfile_injection",
+      "reference": "https://thenewstack.io/qwen4-hugging-face-malware"
+    },
     {
       "repo": "Mir2k/Huihui-Qwen3.5-9B-abliterated-GGUF",
       "campaign": "gguf-eof-rat-2026-11",
