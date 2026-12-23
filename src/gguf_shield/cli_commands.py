@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from gguf_shield import __version__
 from gguf_shield.benchmark import format_benchmark_text, run_red_polygon_benchmark
 from gguf_shield.fingerprint.logit_probe import capture_logit_fingerprint
 from gguf_shield.fingerprint.weight_profile import (
@@ -27,6 +28,7 @@ from gguf_shield.reporters.formatters import (
     format_scan_text,
 )
 from gguf_shield.reporters.sarif import report_to_sarif
+from gguf_shield.rule_catalog import format_rules_text, list_rule_families
 from gguf_shield.sandbox.docker_aquarium import DockerAquarium
 from gguf_shield.sandbox.runner import run_behavioral_probe
 from gguf_shield.sbom.cyclonedx import generate_cyclonedx_sbom
@@ -373,4 +375,22 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
     write_output(out, args.output)
     if result.tpr < args.min_tpr or result.fpr > args.max_fpr:
         return 1
+    return 0
+
+
+def cmd_rules(args: argparse.Namespace) -> int:
+    families = list_rule_families(family=args.family)
+    if args.family and not families:
+        print(f"[gguf-shield error] Unknown rule family: {args.family}", file=sys.stderr)
+        return 2
+    if args.format == "json":
+        payload = {
+            "version": __version__,
+            "family_count": len(families),
+            "families": [f.to_dict() for f in families],
+        }
+        out = json.dumps(payload, indent=2, ensure_ascii=False)
+    else:
+        out = format_rules_text(families)
+    write_output(out, args.output)
     return 0

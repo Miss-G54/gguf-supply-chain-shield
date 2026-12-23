@@ -13,6 +13,7 @@ from gguf_shield.cli_commands import (
     cmd_inspect,
     cmd_lockfile,
     cmd_probe,
+    cmd_rules,
     cmd_sbom,
     cmd_scan,
     cmd_scan_remote,
@@ -40,6 +41,7 @@ _HANDLERS = {
     "inspect": cmd_inspect,
     "lockfile": cmd_lockfile,
     "benchmark": cmd_benchmark,
+    "rules": cmd_rules,
 }
 
 
@@ -187,6 +189,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p_bench.add_argument("--min-tpr", type=float, default=1.0, help="Minimum required TPR (default: 1.0)")
     p_bench.add_argument("--max-fpr", type=float, default=0.0, help="Maximum allowed FPR (default: 0.0)")
     p_bench.add_argument("-o", "--output", default=None, help="Write benchmark report to file instead of stdout")
+
+    # rules (canonical 23-family detection catalog)
+    p_rules = sub.add_parser(
+        "rules",
+        help="List all built-in rule families across static, behavioral, fingerprint, and SBOM layers",
+    )
+    p_rules.add_argument("--family", default=None, help="Filter by rule-family prefix (e.g. GGUF, TOK, TPL, BEH)")
+    p_rules.add_argument("--format", choices=("text", "json"), default="text")
+    p_rules.add_argument("-o", "--output", default=None, help="Write rule catalog to file instead of stdout")
 
     return parser
 

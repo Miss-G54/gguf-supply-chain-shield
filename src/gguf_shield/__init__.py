@@ -2,6 +2,14 @@
 from __future__ import annotations
 
 from gguf_shield.axioms import VerdictAxiom, derive_gguf_axioms
+from gguf_shield.rule_catalog import RULE_FAMILY_CATALOG, RuleFamilySpec, list_rule_families
 
-__version__ = "0.20.0"
-__all__ = ["VerdictAxiom", "__version__", "derive_gguf_axioms"]
+__version__ = "0.21.0"
+__all__ = [
+    "RULE_FAMILY_CATALOG",
+    "RuleFamilySpec",
+    "VerdictAxiom",
+    "__version__",
+    "derive_gguf_axioms",
+    "list_rule_families",
+]
