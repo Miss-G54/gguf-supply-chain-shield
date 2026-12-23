@@ -10,6 +10,7 @@ from gguf_shield.analyzers.lora_audit import audit_peft_adapter_config, is_adapt
 from gguf_shield.analyzers.remote_code_ast import analyze_python_file
 from gguf_shield.analyzers.template_ast import analyze_chat_template
 from gguf_shield.formats.gguf_cve_guards import scan_hf_attn_config
+from gguf_shield.formats.model_card_audit import audit_model_card_file, is_model_card
 from gguf_shield.formats.modelfile_scanner import scan_modelfile_file
 from gguf_shield.formats.tokenizer_scanner import (
     is_standalone_tokenizer_file,
@@ -42,9 +43,9 @@ class OversizeBundleFileError(ValueError):
 
 
 def is_bundle_file(path: Path) -> bool:
-    """Return True if path is a standalone model template, HF/PEFT config, index, or Ollama Modelfile."""
+    """Return True if path is a standalone model template, HF/PEFT config, model card, index, or Modelfile."""
     low = path.name.lower()
-    if is_tokenizer_artifact(path):
+    if is_tokenizer_artifact(path) or is_model_card(path):
         return True
     if low in _TEMPLATE_JSON_NAMES or low in _CONFIG_JSON_NAMES or is_adapter_config_name(low):
         return True
@@ -322,6 +323,9 @@ def scan_single_companion(
 ) -> dict[str, Any] | None:
     """Scan a single HF config, template, tokenizer, index, Python file, or Ollama Modelfile."""
     low = file_path.name.lower()
+    if is_model_card(file_path):
+        findings.extend(audit_model_card_file(file_path, rel))
+        return None
     if is_standalone_tokenizer_file(file_path):
         return scan_tokenizer_file(file_path, rel, findings, templates=templates)
     if file_path.suffix.lower() in _TEMPLATE_EXTS:
