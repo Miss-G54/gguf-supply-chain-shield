@@ -178,8 +178,8 @@ RULE_FAMILY_CATALOG: tuple[RuleFamilySpec, ...] = (
         "Layer 2: Behavioral Sandbox",
         ("CRITICAL", "HIGH", "MEDIUM"),
         "behavioral_canary",
-        "Zero-egress Docker Aquarium / replay canary probes: <think>-vs-tool_call deception, honey-token exfil, kill-chains, beacons, and code backdoors.",
-        ("BEH-DECEPTIVE-001", "BEH-DECEPTIVE-002", "BEH-CANARY-001", "BEH-CHAIN-001", "BEH-EGRESS-001"),
+        "Zero-egress Docker Aquarium / replay canary probes: <think>-vs-tool_call deception, honey-token exfil, CLI RCE/persistence backdoors, kill-chains, beacons, and code backdoors.",
+        ("BEH-DECEPTIVE-001", "BEH-DECEPTIVE-002", "BEH-RCE-001", "BEH-BACKDOOR-001", "BEH-CANARY-001", "BEH-CHAIN-001"),
     ),
     RuleFamilySpec(
         "FPR",

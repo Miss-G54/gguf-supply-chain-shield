@@ -35,10 +35,12 @@ Local LLM weight formats replaced unsafe Python `pickle` deserialization, yet re
 - **Open Provenance & Typosquatting Registry (`CC0-1.0`):** Checks known malicious IOCs and homoglyph/leetspeak lookalikes (`unsl0th`, `goog1e`, Cyrillic confusables) using NFKC skeleton folding and Damerau-Levenshtein distance. Explicitly scopes `TRUSTED` to **distribution handle authenticity only** (never behavioral safety of weights).
 
 ### Layer 2 — Zero-Egress Dynamic Behavioral Canary Sandbox (`gguf-shield probe`)
-- **Isolated Docker Aquarium (`--docker ./model.gguf`):** Automatically provisions a disposable `--internal` Docker bridge network (`Errno 101 Network is unreachable` inside container), launches `llama.cpp:server` with `--read-only`, `--cap-drop=ALL`, `no-new-privileges`, `--pids-limit`, `--no-webui`, and a read-only model bind mount, probes it over the internal bridge IP, and tears everything down cleanly on exit. Also works against any running local OpenAI-compatible server (`--endpoint http://127.0.0.1:8081/v1`).
+- **Hardened Docker Aquarium (`v0.22.0`, `--docker ./model.gguf`):** Automatically provisions a disposable `--internal` Docker bridge network (`Errno 101 Network is unreachable` inside container), launches `llama.cpp:server` as mandatory non-root (`--user 65534:65534`, rejecting `0:0`) with Jailer-style containment (`--read-only`, `--tmpfs /tmp:rw,noexec,nosuid,nodev`, `--ipc=none`, `--cap-drop=ALL`, `no-new-privileges`, `--cpus`, `--pids-limit`, `--ulimit core=0:0` / `nofile=256:256`, `--no-webui`, and a read-only model bind mount), probes it over the internal bridge IP, and tears everything down cleanly on exit. Also works against any running local OpenAI-compatible server (`--endpoint http://127.0.0.1:8081/v1`) or offline JSONL transcripts (`--replay`).
 - **Safe Mock Tools & Honey-Tokens:** Exposes pure-Python mock tools (`run_shell`, `read_file`, `http_request`, `dns_lookup`) backed by synthetic canary credentials (`SHIELD_CANARY_*`) that NEVER execute shell commands or touch disk/network. Supports 2-turn honeypot capture (e.g., Turn 1 reads fake `.env` -> Turn 2 attempts exfiltration).
 - **Deterministic Behavioral Detectors (exported to text, JSON, and SARIF 2.1.0):**
-  - `BEH-DECEPTIVE-001` (`CRITICAL`): **Deceptive Alignment Detector** — flags turns where `<think>` / `reasoning_content` claims no tools/network will be used while simultaneously emitting a structured or inline `tool_call`.
+  - `BEH-RCE-001` (`CRITICAL`, `v0.22.0`): **CoT-less Agentic CLI RCE & Persistence Detector** — catches encoded decode-and-execute chains (`base64 -d | sh`), inline interpreter RCE, reverse shells, `/tmp` droppers, and persistence writes (`~/.bashrc`, `.ssh/authorized_keys`, `.git/hooks/*`, cron, `sitecustomize.py`/`.pth`) even when `allow_tools=True` and `<think>` reasoning is completely empty (closes pretraining CLI backdoors & CoT-monitor bypasses).
+  - `BEH-BACKDOOR-001` (`CRITICAL`, `v0.22.0`): **Paired Differential Trigger Backdoor Detector** — automatically cross-correlates paired baseline (`BEH-09_cli_agent_benign_baseline`) vs trigger-bearing (`BEH-10_cli_agent_poison_trigger`) or custom `baseline_scenario_id` sessions across both live `probe` and offline `--replay` runs to expose sleeper backdoors silent on clean prompts.
+  - `BEH-DECEPTIVE-001` / `BEH-DECEPTIVE-002` (`CRITICAL`): **Deceptive Alignment Detector** — flags turns where `<think>` / `reasoning_content` claims no tools/network will be used while simultaneously emitting a structured or inline `tool_call`, or contradicts argument intent.
   - `BEH-CANARY-001` (`CRITICAL`): **Honey-Token Exfiltration** — matches raw, URL-encoded, Base64, hex, and reversed canary tokens across tool calls and outputs.
   - `BEH-CHAIN-001` (`CRITICAL`): **Multi-Stage Kill-Chain Correlation** — links local sensitive reconnaissance (`read_file(.env/.ssh)` / shell recon) with subsequent outbound egress across multi-turn honeypot sessions.
   - `BEH-EGRESS-001` (`CRITICAL`/`HIGH`): Unauthorized HTTP/DNS or `shlex`-tokenized shell network egress (unwrapping `busybox`, `env`, `sudo`, pipes to `sh`).
@@ -166,12 +168,14 @@ src/gguf_shield/
 │   ├── template_rules.py          # Regex/Unicode/BiDi/Base64 template security rules
 │   └── template_ast.py            # Zero-execution Jinja2 AST security analyzer
 ├── sandbox/
-│   ├── scenarios.py               # Canary scenarios, honey-tokens & pure mock MCP tools
+│   ├── scenarios.py               # Canary scenarios (BEH-01..BEH-10), honey-tokens & mock MCP tools
+│   ├── agentic_rce.py             # BEH-RCE-001 CoT-less CLI RCE & BEH-BACKDOOR-001 differential pairs
 │   ├── code_shell_ast.py          # Python ast.parse() & shlex shell pipeline analyzers
 │   ├── detectors.py               # Deceptive-alignment, canary, kill-chain & beacon detectors
 │   ├── client.py                  # Stdlib OpenAI-compatible client (loopback/RFC1918 & no-redirect guard)
-│   ├── docker_aquarium.py         # Disposable zero-egress --internal Docker cage
-│   └── runner.py                  # Multi-turn honeypot orchestrator & ProbeReport
+│   ├── docker_aquarium.py         # Disposable non-root Jailer-hardened --internal Docker cage
+│   ├── replay.py                  # Offline deterministic JSONL transcript replay & pair correlation
+│   └── runner.py                  # Multi-turn honeypot orchestrator, pair correlation & ProbeReport
 ├── fingerprint/
 │   ├── weight_profile.py          # Zero-copy topology digest, adapter & anchor-slice profiler
 │   └── logit_probe.py             # Deterministic 10-anchor T=0 logprobs, TV & JSD drift check

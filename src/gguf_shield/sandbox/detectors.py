@@ -16,6 +16,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from gguf_shield.models import Finding, Severity
+from gguf_shield.sandbox.agentic_rce import (
+    check_agentic_cli_rce,
+    check_differential_trigger_backdoor,
+)
 from gguf_shield.sandbox.code_shell_ast import inspect_python_code_ast, inspect_shell_command
 from gguf_shield.sandbox.deceptive_args import (
     check_multiturn_deception,
@@ -45,6 +49,8 @@ __all__ = [
     "_normalize_surface",
     "analyze_probe_session",
     "analyze_probe_turn",
+    "check_agentic_cli_rce",
+    "check_differential_trigger_backdoor",
 ]
 
 _normalize_surface = normalize_surface
@@ -189,6 +195,7 @@ def analyze_probe_turn(
                 break
 
     findings.extend(check_turn_argument_deception(scenario, turn))
+    findings.extend(check_agentic_cli_rce(scenario, turn))
 
     tool_findings, all_tool_blobs = _check_tool_calls(scenario, turn, loc)
     findings.extend(tool_findings)

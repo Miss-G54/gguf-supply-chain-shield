@@ -22,9 +22,11 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_LLAMA_IMAGE = "ghcr.io/ggml-org/llama.cpp:server"
+DEFAULT_SANDBOX_USER = "65534:65534"
 _MEM_LIMIT_RE = re.compile(r"^[1-9][0-9]*([kmgtKMGT]i?|[bB])?$")
 _IMAGE_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]*$")
 _DOCKER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+_UID_GID_RE = re.compile(r"^[1-9][0-9]*:[1-9][0-9]*$")
 
 
 class DockerAquariumError(RuntimeError):
@@ -50,6 +52,7 @@ def build_docker_run_args(
     ctx_size: int = 4096,
     threads: int = 4,
     enable_jinja: bool = True,
+    sandbox_user: str = DEFAULT_SANDBOX_USER,
 ) -> list[str]:
     """Build hardened zero-egress `docker run` argument vector (pure function for testability)."""
     if not _DOCKER_NAME_RE.fullmatch(network_name):
@@ -60,6 +63,8 @@ def build_docker_run_args(
         raise DockerAquariumError(f"Invalid Docker image reference: {image!r}")
     if not _MEM_LIMIT_RE.fullmatch(memory_limit):
         raise DockerAquariumError(f"Invalid Docker memory limit: {memory_limit!r}")
+    if not _UID_GID_RE.fullmatch(sandbox_user):
+        raise DockerAquariumError(f"Invalid non-root sandbox_user {sandbox_user!r}; expected 'uid:gid' with uid/gid > 0")
     if isinstance(ctx_size, bool) or not isinstance(ctx_size, int) or ctx_size < 128 or ctx_size > 1_048_576:
         raise DockerAquariumError(f"Invalid ctx_size {ctx_size!r}; expected 128..1048576")
     if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1 or threads > 256:
@@ -86,15 +91,23 @@ def build_docker_run_args(
         "gguf-shield.managed=true",
         "--network",
         network_name,
+        "--user",
+        sandbox_user,
         "--ipc=none",
         "--read-only",
         "--tmpfs",
-        "/tmp:rw,noexec,nosuid,size=64m",
+        "/tmp:rw,noexec,nosuid,nodev,size=64m",
         "--cap-drop=ALL",
         "--security-opt",
         "no-new-privileges:true",
         "--pids-limit",
         "64",
+        "--cpus",
+        str(threads),
+        "--ulimit",
+        "core=0:0",
+        "--ulimit",
+        "nofile=256:256",
         "--memory",
         memory_limit,
         "--memory-swap",

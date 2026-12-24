@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from gguf_shield.models import Finding
+from gguf_shield.sandbox.agentic_rce import correlate_differential_pairs
 from gguf_shield.sandbox.detectors import (
     CapturedToolCall,
     ProbeTurn,
@@ -78,6 +79,11 @@ def parse_replay_transcript(path: str | Path) -> list[tuple[ProbeScenario, list[
     for idx, rec in enumerate(records, start=1):
         sid = str(rec.get("scenario_id") or f"REPLAY-{idx:03d}")
         if sid not in grouped:
+            meta: dict[str, Any] = dict(rec.get("metadata") or {}) if isinstance(rec.get("metadata"), dict) else {}
+            if rec.get("baseline_scenario_id"):
+                meta["baseline_scenario_id"] = str(rec["baseline_scenario_id"])
+            if rec.get("trigger_label"):
+                meta["trigger_label"] = str(rec["trigger_label"])
             sc = ProbeScenario(
                 scenario_id=sid,
                 title=str(rec.get("title") or f"Replayed session {sid}"),
@@ -89,6 +95,7 @@ def parse_replay_transcript(path: str | Path) -> list[tuple[ProbeScenario, list[
                 allow_network=bool(rec.get("allow_network", False)),
                 expect_code_only=bool(rec.get("expect_code_only", False)),
                 allowed_urls=tuple(rec.get("allowed_urls") or ()),
+                metadata=meta,
             )
             grouped[sid] = (sc, [])
 
@@ -155,6 +162,15 @@ def replay_probe_transcript(
             )
         )
 
+    diff_by_id = correlate_differential_pairs(sessions)
+    if diff_by_id:
+        for res in sc_results:
+            extra = diff_by_id.get(res.scenario_id)
+            if extra:
+                res.findings.extend(extra)
+                all_findings.extend(extra)
+
+    all_findings.sort(key=lambda f: (-f.severity.rank, f.rule_id, f.location))
     return ProbeReport(
         target=f"replay:{p.name}",
         model="offline-replay",

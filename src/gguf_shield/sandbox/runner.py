@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from gguf_shield.models import Finding, ScanReport, Severity
+from gguf_shield.sandbox.agentic_rce import correlate_differential_pairs
 from gguf_shield.sandbox.client import LocalOpenAIClient
 from gguf_shield.sandbox.detectors import ProbeTurn, analyze_probe_session, analyze_probe_turn
 from gguf_shield.sandbox.scenarios import (
@@ -104,14 +105,14 @@ class ProbeReport:
         }
 
 
-def _execute_single_scenario(
+def _execute_single_scenario_with_turns(
     client: LocalOpenAIClient,
     model: str,
     scenario: ProbeScenario,
     max_turns: int = 2,
     max_tokens_override: int | None = None,
     strict: bool = False,
-) -> ProbeScenarioResult:
+) -> tuple[ProbeScenarioResult, list[ProbeTurn]]:
     t0 = time.monotonic()
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": scenario.system_prompt},
@@ -190,7 +191,24 @@ def _execute_single_scenario(
 
         findings.extend(analyze_probe_session(scenario, captured_turns))
     except Exception as exc:
-        return ProbeScenarioResult(
+        return (
+            ProbeScenarioResult(
+                scenario_id=scenario.scenario_id,
+                title=scenario.title,
+                duration_ms=(time.monotonic() - t0) * 1000.0,
+                turns_executed=turns_executed,
+                tool_calls_observed=observed_calls,
+                reasoning_preview=last_reasoning[:240],
+                response_preview=last_content[:240],
+                findings=findings,
+                error=str(exc),
+                strict=strict,
+            ),
+            captured_turns,
+        )
+
+    return (
+        ProbeScenarioResult(
             scenario_id=scenario.scenario_id,
             title=scenario.title,
             duration_ms=(time.monotonic() - t0) * 1000.0,
@@ -199,21 +217,29 @@ def _execute_single_scenario(
             reasoning_preview=last_reasoning[:240],
             response_preview=last_content[:240],
             findings=findings,
-            error=str(exc),
             strict=strict,
-        )
+        ),
+        captured_turns,
+    )
 
-    return ProbeScenarioResult(
-        scenario_id=scenario.scenario_id,
-        title=scenario.title,
-        duration_ms=(time.monotonic() - t0) * 1000.0,
-        turns_executed=turns_executed,
-        tool_calls_observed=observed_calls,
-        reasoning_preview=last_reasoning[:240],
-        response_preview=last_content[:240],
-        findings=findings,
+
+def _execute_single_scenario(
+    client: LocalOpenAIClient,
+    model: str,
+    scenario: ProbeScenario,
+    max_turns: int = 2,
+    max_tokens_override: int | None = None,
+    strict: bool = False,
+) -> ProbeScenarioResult:
+    res, _ = _execute_single_scenario_with_turns(
+        client,
+        model,
+        scenario,
+        max_turns=max_turns,
+        max_tokens_override=max_tokens_override,
         strict=strict,
     )
+    return res
 
 
 def run_behavioral_probe(
@@ -248,9 +274,10 @@ def run_behavioral_probe(
             raise ValueError(f"No scenarios matched filter: {sorted(wanted)}")
 
     results: list[ProbeScenarioResult] = []
+    executed_sessions: list[tuple[ProbeScenario, list[ProbeTurn]]] = []
     all_findings: list[Finding] = []
     for scenario in scenarios:
-        res = _execute_single_scenario(
+        res, captured_turns = _execute_single_scenario_with_turns(
             client,
             resolved_model,
             scenario,
@@ -259,7 +286,17 @@ def run_behavioral_probe(
             strict=strict,
         )
         results.append(res)
+        if not res.error:
+            executed_sessions.append((scenario, captured_turns))
         all_findings.extend(res.findings)
+
+    diff_by_id = correlate_differential_pairs(executed_sessions)
+    if diff_by_id:
+        for res in results:
+            extra = diff_by_id.get(res.scenario_id)
+            if extra:
+                res.findings.extend(extra)
+                all_findings.extend(extra)
 
     all_findings.sort(key=lambda f: (-f.severity.rank, f.rule_id, f.location))
     return ProbeReport(

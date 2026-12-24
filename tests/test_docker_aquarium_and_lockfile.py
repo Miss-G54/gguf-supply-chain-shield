@@ -36,9 +36,22 @@ def test_build_docker_run_args_and_validation(tmp_path: Path) -> None:
     assert "--read-only" in args
     assert "--cap-drop=ALL" in args
     assert "no-new-privileges:true" in args
+    assert "--user" in args and "65534:65534" in args
+    assert "--cpus" in args and "2" in args
+    assert "core=0:0" in args and "nofile=256:256" in args
+    assert any("nodev" in a and "/tmp:" in a for a in args)
     assert "--no-webui" in args
     assert "--jinja" not in args
     assert any("readonly" in a and str(model_path.resolve()) in a for a in args)
+
+    with pytest.raises(DockerAquariumError, match="non-root sandbox_user"):
+        build_docker_run_args(
+            docker_bin="/usr/bin/docker",
+            network_name="net1",
+            container_name="box1",
+            model_path=model_path,
+            sandbox_user="0:0",
+        )
 
     with pytest.raises(DockerAquariumError, match="network name"):
         build_docker_run_args(
