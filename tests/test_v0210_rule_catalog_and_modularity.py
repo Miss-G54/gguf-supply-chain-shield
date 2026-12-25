@@ -15,7 +15,7 @@ _SRC_ROOT = Path(__file__).resolve().parent.parent / "src" / "gguf_shield"
 
 
 def test_v0210_version_and_rule_family_catalog() -> None:
-    assert __version__ == "0.22.0"
+    assert __version__ == "0.23.0"
     prefixes = [spec.prefix for spec in RULE_FAMILY_CATALOG]
     assert len(prefixes) == 23
     assert len(set(prefixes)) == 23
@@ -29,7 +29,7 @@ def test_v0210_version_and_rule_family_catalog() -> None:
 def test_cli_rules_text_json_and_family_filter(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["rules", "--format", "json"]) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["version"] == "0.22.0"
+    assert payload["version"] == "0.23.0"
     assert payload["family_count"] == 23
     assert len(payload["families"]) == 23
 

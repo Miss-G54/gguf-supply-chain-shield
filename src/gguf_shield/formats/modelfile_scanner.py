@@ -10,7 +10,7 @@ from gguf_shield.models import Finding, Severity
 _SENSITIVE_SUBDIR_MARKERS = (".ssh/", ".aws/", ".kube/", ".gnupg/", ".docker/")
 _DANGEROUS_SCHEMES = ("file://", "http://", "https://", "ftp://", "~/")
 _WIN_DRIVE_RE = re.compile(r"^[a-zA-Z]:")
-_DIRECTIVE_RE = re.compile(r"^\s*(FROM|TEMPLATE|SYSTEM|ADAPTER|MESSAGE)\s+(.*)$", re.IGNORECASE)
+_DIRECTIVE_RE = re.compile(r"^\s*(FROM|TEMPLATE|SYSTEM|ADAPTER|MESSAGE|LICENSE)\s+(.*)$", re.IGNORECASE)
 _MESSAGE_ROLE_RE = re.compile(r"^(?:system|user|assistant)\s+(.*)$", re.IGNORECASE)
 _GO_TPL_BUILTIN_RE = re.compile(r"\b(?:call|js)\b")
 
@@ -89,7 +89,7 @@ def scan_modelfile_text(text: str, rel: str, findings: list[Finding]) -> None:
                         remediation="Reference only vetted model names or local relative weight files.",
                     )
                 )
-        elif directive in ("TEMPLATE", "SYSTEM", "MESSAGE"):
+        elif directive in ("TEMPLATE", "SYSTEM", "MESSAGE", "LICENSE"):
             scan_unicode_stego(body, loc, findings)
             scan_text_payloads(body, loc, findings, False, seen)
             if directive in ("TEMPLATE", "SYSTEM") and has_dangerous_go_template(body):

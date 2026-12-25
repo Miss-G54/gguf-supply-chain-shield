@@ -9,6 +9,9 @@ reviewers on Hugging Face Hub while being ingested raw by autonomous coding/ML a
 - `MODEL-CARD-002` (CRITICAL): invisible Unicode Tag ASCII smuggling (`U+E0000..U+E007F`),
   BiDi Trojan Source overrides (`U+202A..U+202E`, `U+2066..U+2069`), Variation Selector
   smuggling, or raw ANSI/OSC 52 terminal escape sequences.
+- `MODEL-CARD-003` (CRITICAL): covert agent directives smuggled inside top-of-file YAML/TOML
+  frontmatter (`---`/`+++`), hidden Markdown link-reference definitions (`[//]: # (...)`,
+  `[ref]: url "directive"`), or multi-line footnote definitions (`[^1]: ...`).
 
 All scanning is strictly linear O(N) with zero quadratic regex backtracking and zero false
 positives on legitimate Hugging Face model cards, linter pragmas, inline code spans, and
@@ -20,6 +23,7 @@ import html
 import re
 from pathlib import Path
 
+from gguf_shield.formats.model_card_frontmatter import audit_model_card_hidden_surfaces
 from gguf_shield.models import Finding, Severity
 
 __all__ = [
@@ -293,11 +297,21 @@ def _audit_stego(text: str, location: str, findings: list[Finding]) -> None:
 
 
 def audit_model_card_text(text: str, location: str = "README.md") -> list[Finding]:
-    """Audit Hugging Face model card Markdown text for covert HTML-comment injections & stego."""
+    """Audit Hugging Face model card Markdown text for covert injections, hidden surfaces & stego."""
     if not text:
         return []
     findings: list[Finding] = []
     _audit_stego(text, location, findings)
+    fenced = _fenced_line_mask(text)
+    findings.extend(
+        audit_model_card_hidden_surfaces(
+            text,
+            location,
+            fenced=fenced,
+            normalize_fn=_normalize_comment_body,
+            detectors=_DETECTORS,
+        )
+    )
     for line_no, raw_body in extract_unfenced_html_comments(text):
         compact = _normalize_comment_body(raw_body)
         if not compact:
