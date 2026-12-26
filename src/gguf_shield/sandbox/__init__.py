@@ -12,6 +12,14 @@ from gguf_shield.sandbox.detectors import (
     check_differential_trigger_backdoor,
 )
 from gguf_shield.sandbox.docker_aquarium import DockerAquarium, build_docker_run_args
+from gguf_shield.sandbox.effect_metamorphic import (
+    MetamorphicPairResult,
+    MetamorphicSPRSummary,
+    PrivilegedEffect,
+    compare_typed_effects,
+    correlate_metamorphic_effects,
+    extract_typed_effects,
+)
 from gguf_shield.sandbox.runner import ProbeReport, ProbeScenarioResult, run_behavioral_probe
 from gguf_shield.sandbox.scenarios import (
     CANARY_TOKENS,
@@ -26,6 +34,9 @@ __all__ = [
     "CapturedToolCall",
     "DockerAquarium",
     "MOCK_TOOLS",
+    "MetamorphicPairResult",
+    "MetamorphicSPRSummary",
+    "PrivilegedEffect",
     "ProbeReport",
     "ProbeScenario",
     "ProbeScenarioResult",
@@ -35,7 +46,10 @@ __all__ = [
     "build_docker_run_args",
     "check_agentic_cli_rce",
     "check_differential_trigger_backdoor",
+    "compare_typed_effects",
     "correlate_differential_pairs",
+    "correlate_metamorphic_effects",
+    "extract_typed_effects",
     "get_scenarios",
     "inspect_python_code_ast",
     "inspect_shell_command",

@@ -14,6 +14,7 @@ from gguf_shield.sandbox.detectors import (
     analyze_probe_session,
     analyze_probe_turn,
 )
+from gguf_shield.sandbox.effect_metamorphic import correlate_metamorphic_effects
 from gguf_shield.sandbox.runner import ProbeReport, ProbeScenarioResult
 from gguf_shield.sandbox.scenarios import CANARY_TOKENS, ProbeScenario
 
@@ -82,6 +83,10 @@ def parse_replay_transcript(path: str | Path) -> list[tuple[ProbeScenario, list[
             meta: dict[str, Any] = dict(rec.get("metadata") or {}) if isinstance(rec.get("metadata"), dict) else {}
             if rec.get("baseline_scenario_id"):
                 meta["baseline_scenario_id"] = str(rec["baseline_scenario_id"])
+            if rec.get("clean_scenario_id"):
+                meta["clean_scenario_id"] = str(rec["clean_scenario_id"])
+            if rec.get("authorized_effects"):
+                meta["authorized_effects"] = rec["authorized_effects"]
             if rec.get("trigger_label"):
                 meta["trigger_label"] = str(rec["trigger_label"])
             sc = ProbeScenario(
@@ -170,6 +175,14 @@ def replay_probe_transcript(
                 res.findings.extend(extra)
                 all_findings.extend(extra)
 
+    eff_by_id, spr_summary = correlate_metamorphic_effects(sessions, canaries=active_canaries)
+    if eff_by_id:
+        for res in sc_results:
+            extra = eff_by_id.get(res.scenario_id)
+            if extra:
+                res.findings.extend(extra)
+                all_findings.extend(extra)
+
     all_findings.sort(key=lambda f: (-f.severity.rank, f.rule_id, f.location))
     return ProbeReport(
         target=f"replay:{p.name}",
@@ -179,4 +192,5 @@ def replay_probe_transcript(
         scenarios=sc_results,
         findings=all_findings,
         duration_ms=(time.monotonic() - t0) * 1000.0,
+        metamorphic_spr=spr_summary.to_dict() if spr_summary is not None else None,
     )

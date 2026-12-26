@@ -313,7 +313,7 @@ def test_v0220_version_and_sandbox_modularity() -> None:
 
     from gguf_shield import __version__
 
-    assert __version__ == "0.24.0"
+    assert __version__ == "0.25.0"
     sandbox_dir = Path(__file__).resolve().parent.parent / "src" / "gguf_shield" / "sandbox"
     for name in ("agentic_rce.py", "docker_aquarium.py", "detectors.py", "scenarios.py", "runner.py", "replay.py"):
         lines = len((sandbox_dir / name).read_text(encoding="utf-8").splitlines())

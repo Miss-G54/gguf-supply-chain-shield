@@ -42,7 +42,7 @@ def _write_safetensors(
 
 
 def test_v0240_version_and_rule_catalog_entries() -> None:
-    assert __version__ == "0.24.0"
+    assert __version__ == "0.25.0"
     assert len(RULE_FAMILY_CATALOG) == 23
     by_prefix = {spec.prefix: spec for spec in RULE_FAMILY_CATALOG}
     assert "ST-HEADER-MALFORMED" in by_prefix["ST"].example_rules

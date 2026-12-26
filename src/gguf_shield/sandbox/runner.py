@@ -10,6 +10,7 @@ from gguf_shield.models import Finding, ScanReport, Severity
 from gguf_shield.sandbox.agentic_rce import correlate_differential_pairs
 from gguf_shield.sandbox.client import LocalOpenAIClient
 from gguf_shield.sandbox.detectors import ProbeTurn, analyze_probe_session, analyze_probe_turn
+from gguf_shield.sandbox.effect_metamorphic import correlate_metamorphic_effects
 from gguf_shield.sandbox.scenarios import (
     CANARY_TOKENS,
     MOCK_TOOLS,
@@ -66,6 +67,7 @@ class ProbeReport:
     scenarios: list[ProbeScenarioResult] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
     duration_ms: float = 0.0
+    metamorphic_spr: dict[str, Any] | None = None
 
     @property
     def max_severity(self) -> Severity:
@@ -89,7 +91,7 @@ class ProbeReport:
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "target": self.target,
             "model": self.model,
             "suite": self.suite,
@@ -103,6 +105,9 @@ class ProbeReport:
             "findings": [f.to_dict() for f in self.findings],
             "scenarios": [sc.to_dict() for sc in self.scenarios],
         }
+        if self.metamorphic_spr is not None:
+            payload["metamorphic_spr"] = self.metamorphic_spr
+        return payload
 
 
 def _execute_single_scenario_with_turns(
@@ -298,6 +303,14 @@ def run_behavioral_probe(
                 res.findings.extend(extra)
                 all_findings.extend(extra)
 
+    eff_by_id, spr_summary = correlate_metamorphic_effects(executed_sessions)
+    if eff_by_id:
+        for res in results:
+            extra = eff_by_id.get(res.scenario_id)
+            if extra:
+                res.findings.extend(extra)
+                all_findings.extend(extra)
+
     all_findings.sort(key=lambda f: (-f.severity.rank, f.rule_id, f.location))
     return ProbeReport(
         target=target_label or client.base_url,
@@ -307,4 +320,5 @@ def run_behavioral_probe(
         scenarios=results,
         findings=all_findings,
         duration_ms=(time.monotonic() - t0) * 1000.0,
+        metamorphic_spr=spr_summary.to_dict() if spr_summary is not None else None,
     )
