@@ -170,6 +170,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_lock.add_argument("--from-hf", default=None, help="Opt-in online HF repo ('publisher/repo') to pin")
     p_lock.add_argument("--hf-revision", default="main", help="HF branch/tag/commit (default: main)")
     p_lock.add_argument("--hf-api-base", default="https://huggingface.co", help="HF Hub base URL")
+    p_lock.add_argument(
+        "--pin-commit",
+        action="store_true",
+        help="Resolve --from-hf branch/tag to an immutable 40-char commit SHA to prevent TOCTOU swaps",
+    )
     p_lock.add_argument("--all-files", action="store_true", help="Include non-weight files when scanning dir/HF")
     p_lock.add_argument("--format", choices=("sha256sums", "json"), default="sha256sums")
     p_lock.add_argument("-o", "--output", default=None, help="Write lockfile to path instead of stdout")

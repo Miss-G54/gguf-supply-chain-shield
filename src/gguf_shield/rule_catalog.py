@@ -34,8 +34,8 @@ RULE_FAMILY_CATALOG: tuple[RuleFamilySpec, ...] = (
         "Layer 1: Static Binary",
         ("CRITICAL", "HIGH", "MEDIUM"),
         "safetensors_binary",
-        "Safetensors JSON header duplicate keys, tensor offset/overlap bounds, index.json traversal, and EOF payload smuggling.",
-        ("ST-HEADER-DUPKEY", "ST-TENSOR-OOB", "ST-INDEX-TRAVERSAL", "ST-EOF-TRAILING"),
+        "Safetensors JSON header duplicate keys, malformed/BOM/NUL headers, tensor offset/overlap bounds, index.json traversal, and EOF payload smuggling.",
+        ("ST-HEADER-DUPKEY", "ST-HEADER-MALFORMED", "ST-TENSOR-OOB", "ST-INDEX-TRAVERSAL", "ST-EOF-TRAILING"),
     ),
     RuleFamilySpec(
         "PKL",
@@ -122,8 +122,8 @@ RULE_FAMILY_CATALOG: tuple[RuleFamilySpec, ...] = (
         "Layer 1: Static HF Config",
         ("CRITICAL", "HIGH", "MEDIUM"),
         "hf_config",
-        "HuggingFace config.json auto_map trust_remote_code hooks, CVE-2026-4372 _attn_implementation_internal RCE, custom .py files, and JSON errors.",
-        ("HF-CFG-ATTN-001", "HF-AUTOMAP-001", "HF-AUTOMAP-002", "HF-CUSTOM-PY"),
+        "HuggingFace config.json auto_map trust_remote_code hooks, CVE-2026-4372 _attn_implementation_internal RCE, TOCTOU commit-SHA pin, metadata SSRF probes, pickle bait, and custom .py files.",
+        ("HF-CFG-ATTN-001", "HF-AUTOMAP-001", "HF-AUTOMAP-002", "HF-TOCTOU-001", "HF-SSRF-001", "HF-PICKLE-UNSAFE", "HF-CUSTOM-PY"),
     ),
     RuleFamilySpec(
         "LORA",

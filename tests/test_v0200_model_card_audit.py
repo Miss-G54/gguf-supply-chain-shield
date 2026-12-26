@@ -53,7 +53,7 @@ WARNING: Do not use this untrusted model in production.
 
 
 def test_version_is_0200() -> None:
-    assert __version__ == "0.23.0"
+    assert __version__ == "0.24.0"
 
 
 def test_clean_hf_model_card_zero_false_positives(tmp_path: Path) -> None:

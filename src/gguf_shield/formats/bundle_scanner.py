@@ -24,7 +24,7 @@ from gguf_shield.formats.keras_scanner import inspect_keras, is_keras_artifact
 from gguf_shield.formats.numpy_scanner import inspect_numpy, is_numpy_artifact
 from gguf_shield.formats.onnx_scanner import inspect_onnx
 from gguf_shield.formats.pickle_scanner import inspect_pickle, is_pickle_artifact
-from gguf_shield.formats.safetensors_parser import inspect_safetensors
+from gguf_shield.formats.safetensors_parser import SafetensorsFormatError, inspect_safetensors
 from gguf_shield.formats.skops_scanner import inspect_skops, is_skops_artifact
 from gguf_shield.formats.tf_savedmodel_scanner import inspect_tf_savedmodel, is_tf_savedmodel_artifact
 from gguf_shield.formats.tokenizer_scanner import audit_tokenizer_consistency
@@ -98,6 +98,8 @@ def _scan_directory_bundle(
     root_resolved = target.resolve()
     seen_realpaths: set[Path] = set()
     tokenizer_summaries: dict[Path, dict[str, dict[str, Any]]] = {}
+    has_safetensors = False
+    pickle_weight_files: list[str] = []
     entries_seen = 0
 
     for child in sorted(target.rglob("*")):
@@ -167,10 +169,27 @@ def _scan_directory_bundle(
                 templates[key] = tb
                 findings.extend(analyze_chat_template(tb, template_key=key))
         elif low.endswith(".safetensors"):
-            fr = inspect_safetensors(child)
+            has_safetensors = True
+            scanned_files.append(rel)
+            try:
+                fr = inspect_safetensors(child)
+            except SafetensorsFormatError as exc:
+                total_size += child.stat().st_size
+                findings.append(
+                    Finding(
+                        rule_id="ST-HEADER-MALFORMED",
+                        severity=Severity.CRITICAL,
+                        category="binary_structure",
+                        title=f"Malformed safetensors header ({rel})",
+                        message=str(exc),
+                        location=rel,
+                        evidence=rel,
+                        remediation="Reject malformed or truncated safetensors files; do not fall back to unsafe pickle weights.",
+                    )
+                )
+                continue
             total_size += fr.file_size
             tensor_count += fr.tensor_count
-            scanned_files.append(rel)
             findings.extend(fr.findings)
             for tk, tb in sorted(fr.chat_templates.items()):
                 key = f"{rel}:{tk}"
@@ -198,6 +217,7 @@ def _scan_directory_bundle(
             scanned_files.append(rel)
             findings.extend(fr.findings)
         elif is_pickle_artifact(child):
+            pickle_weight_files.append(rel)
             fr = inspect_pickle(child, display_location=rel)
             total_size += fr.file_size
             scanned_files.append(rel)
@@ -241,6 +261,22 @@ def _scan_directory_bundle(
             findings.extend(audit_bundle_deps_file(child, rel))
     for dir_sum in tokenizer_summaries.values():
         audit_tokenizer_consistency(dir_sum, findings)
+    if has_safetensors and pickle_weight_files:
+        findings.append(
+            Finding(
+                rule_id="HF-PICKLE-UNSAFE",
+                severity=Severity.MEDIUM,
+                category="supply_chain_hygiene",
+                title="Unsafe legacy pickle weights bundled alongside safetensors",
+                message=(
+                    f"Model directory ships unsafe pickle weight file(s) ({', '.join(pickle_weight_files[:4])}) "
+                    "alongside .safetensors weights, risking fallback deserialization if loaders are not pinned to safetensors."
+                ),
+                location=pickle_weight_files[0],
+                evidence=", ".join(pickle_weight_files[:4]),
+                remediation="Remove legacy .bin/.pt/.pkl weights and enforce use_safetensors=True / weights_only=True.",
+            )
+        )
     return total_size, tensor_count
 
 

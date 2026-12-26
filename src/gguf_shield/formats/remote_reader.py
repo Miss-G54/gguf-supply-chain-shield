@@ -14,6 +14,7 @@ from gguf_shield import __version__
 from gguf_shield.analyzers.lora_audit import audit_gguf_adapter
 from gguf_shield.analyzers.template_ast import analyze_chat_template
 from gguf_shield.formats.gguf_parser import GGUF_MAGIC, inspect_gguf_stream
+from gguf_shield.formats.hf_supply_chain_audit import audit_hf_revision_pin, is_commit_sha
 from gguf_shield.formats.remote_url import (
     RemoteRangeError,
     _is_forbidden_ip,
@@ -84,6 +85,7 @@ class HTTPRangeReader(io.RawIOBase):
         self.final_url = url
         self.total_size = 0
         self._size_known = False
+        self.repo_commit: str | None = None
 
         # Prime chunk 0, validate/pin DNS, and learn authoritative total size + resolved CDN target.
         first_chunk, total = self._fetch_range_with_redirects(0, self._chunk_bytes - 1)
@@ -150,6 +152,9 @@ class HTTPRangeReader(io.RawIOBase):
             try:
                 status = getattr(resp, "status", resp.getcode())
                 self.final_url = cur_url
+                hdr_commit = resp.headers.get("X-Repo-Commit") if resp.headers else None
+                if is_commit_sha(hdr_commit):
+                    self.repo_commit = hdr_commit.strip()
                 if status == 206:
                     return self._handle_206_response(resp, start)
                 if status == 200:
@@ -356,15 +361,26 @@ def scan_remote_model(
         if reader.total_size > 0
         else 0.0
     )
-    fmt_report.metadata["_remote_scan"] = {
+    remote_meta: dict[str, Any] = {
         "url": url,
         "total_size": reader.total_size,
         "bytes_fetched": reader.bytes_fetched,
         "request_count": reader.request_count,
         "bandwidth_saved_pct": max(0.0, saved_pct),
     }
+    if reader.repo_commit:
+        remote_meta["repo_commit"] = reader.repo_commit
+    fmt_report.metadata["_remote_scan"] = remote_meta
 
     findings = list(fmt_report.findings)
+    findings.extend(
+        audit_hf_revision_pin(
+            target,
+            url,
+            hf_revision,
+            observed_commit=reader.repo_commit,
+        )
+    )
     if fmt_report.file_format == "gguf":
         findings.extend(audit_gguf_adapter(fmt_report, custom_registry=custom_registry))
     for tpl_key, tpl_body in sorted(fmt_report.chat_templates.items()):

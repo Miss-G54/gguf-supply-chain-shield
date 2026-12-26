@@ -12,6 +12,10 @@ from gguf_shield.formats.binary_utils import (
     inspect_slack_gap,
     inspect_trailing_eof,
 )
+from gguf_shield.formats.hf_supply_chain_audit import (
+    audit_safetensors_header_hygiene,
+    scan_metadata_ssrf,
+)
 from gguf_shield.models import Finding, FormatReport, Severity, TensorInfo
 
 MAX_SAFETENSORS_HEADER_BYTES = 100 * 1024 * 1024  # 100 MiB per Hugging Face spec
@@ -150,13 +154,17 @@ def inspect_safetensors_stream(
             f"Truncated safetensors header: expected {header_len} bytes, got {len(raw_header)}"
         )
     try:
-        header_text = raw_header.decode("utf-8")
+        clean_header = raw_header[3:] if raw_header.startswith(b"\xef\xbb\xbf") else raw_header
+        clean_header = clean_header.rstrip(b"\x00")
+        header_text = clean_header.decode("utf-8")
         parsed, duplicate_keys, shadowed_entries = _parse_header_detecting_duplicates(header_text)
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise SafetensorsFormatError(f"Malformed safetensors JSON header: {exc}") from exc
 
     if not isinstance(parsed, dict):
         raise SafetensorsFormatError("Safetensors JSON header root must be an object")
+
+    findings.extend(audit_safetensors_header_hygiene(raw_header, parsed))
 
     if duplicate_keys:
         findings.append(
@@ -201,6 +209,7 @@ def inspect_safetensors_stream(
                     non_str_keys.append(k_str)
                 else:
                     _audit_metadata_str(k_str, v, chat_templates, findings, seen_meta_payloads)
+            findings.extend(scan_metadata_ssrf(raw_meta, location_prefix="metadata"))
             if non_str_keys:
                 findings.append(
                     Finding(
@@ -220,6 +229,7 @@ def inspect_safetensors_stream(
     # Audit shadowed duplicate __metadata__ blocks or string entries so first-key-wins payloads are caught.
     for dup_idx, (sk, sv) in enumerate(shadowed_entries, start=1):
         if sk == "__metadata__" and isinstance(sv, dict):
+            findings.extend(scan_metadata_ssrf(sv, location_prefix=f"metadata#dup{dup_idx}"))
             for mk, mv in sv.items():
                 if isinstance(mv, str):
                     _audit_metadata_str(f"{mk}#dup{dup_idx}", mv, chat_templates, findings, seen_meta_payloads)

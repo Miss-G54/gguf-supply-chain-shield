@@ -18,7 +18,7 @@ from gguf_shield.fingerprint.weight_profile import (
 from gguf_shield.formats.remote_reader import RemoteRangeError, scan_remote_model
 from gguf_shield.models import Severity
 from gguf_shield.provenance.hf_hub import fetch_hf_model_hashes
-from gguf_shield.provenance.lockfile import format_lockfile, generate_lockfile
+from gguf_shield.provenance.lockfile import format_lockfile, generate_lockfile, generate_pinned_lockfile
 from gguf_shield.provenance.registry import verify_repository
 from gguf_shield.reporters.formatters import (
     format_fingerprint_text,
@@ -355,14 +355,33 @@ def cmd_inspect(args: argparse.Namespace) -> int:
 
 
 def cmd_lockfile(args: argparse.Namespace) -> int:
-    entries = generate_lockfile(
-        args.path,
-        from_hf=args.from_hf,
-        hf_revision=args.hf_revision,
-        hf_api_base=args.hf_api_base,
-        all_files=args.all_files,
+    commit_sha: str | None = None
+    if getattr(args, "pin_commit", False):
+        if not args.from_hf:
+            raise ValueError("--pin-commit requires --from-hf <publisher/repo>.")
+        entries, commit_sha = generate_pinned_lockfile(
+            args.from_hf,
+            hf_revision=args.hf_revision,
+            hf_api_base=args.hf_api_base,
+            all_files=args.all_files,
+        )
+    else:
+        entries = generate_lockfile(
+            args.path,
+            from_hf=args.from_hf,
+            hf_revision=args.hf_revision,
+            hf_api_base=args.hf_api_base,
+            all_files=args.all_files,
+        )
+    write_output(
+        format_lockfile(
+            entries,
+            fmt=args.format,
+            source=args.from_hf or args.path,
+            commit_sha=commit_sha,
+        ),
+        args.output,
     )
-    write_output(format_lockfile(entries, fmt=args.format, source=args.from_hf or args.path), args.output)
     return 0
 
 

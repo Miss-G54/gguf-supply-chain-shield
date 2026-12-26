@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import quote, urljoin, urlparse
 
 from gguf_shield import __version__
+from gguf_shield.formats.hf_supply_chain_audit import is_commit_sha
 from gguf_shield.formats.remote_url import (
     RemoteRangeError,
     build_pinned_opener,
@@ -142,6 +143,42 @@ def _fetch_bounded_json(
         except urllib.error.URLError as exc:
             raise OSError(f"Failed reaching Hugging Face API ({base}): {exc.reason}") from exc
     raise OSError(f"Hugging Face API redirect limit exceeded for {repo_id}@{rev}")
+
+
+def resolve_hf_commit_sha(
+    repo_or_url: str,
+    *,
+    revision: str = "main",
+    timeout: float = 15.0,
+    api_base: str = "https://huggingface.co",
+    allow_remote_http: bool = False,
+    max_response_bytes: int = _MAX_HF_API_BYTES,
+) -> str:
+    """Resolve a Hugging Face branch/tag ref to its immutable 40-hex Git commit SHA."""
+    repo_id, publisher = normalize_repo_ref(repo_or_url)
+    if not repo_id or "/" not in repo_id or not publisher:
+        raise ValueError(f"Invalid Hugging Face repository reference {repo_or_url!r}; expected 'publisher/repo'.")
+
+    rev = _validate_revision(revision)
+    if is_commit_sha(rev):
+        return rev.lower()
+
+    base = _validate_api_base(api_base, allow_remote_http=allow_remote_http)
+    url = f"{base}/api/models/{quote(repo_id, safe='/')}/revision/{quote(rev, safe='')}"
+    raw_bytes = _fetch_bounded_json(
+        url,
+        timeout=timeout,
+        allow_remote_http=allow_remote_http,
+        max_response_bytes=max_response_bytes,
+        repo_id=repo_id,
+        rev=rev,
+        base=base,
+    )
+    data = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+    sha = data.get("sha") if isinstance(data, dict) else None
+    if not is_commit_sha(sha):
+        raise ValueError(f"Hugging Face API returned no valid 40-char commit SHA for {repo_id}@{rev}.")
+    return str(sha).strip().lower()
 
 
 def fetch_hf_model_hashes(

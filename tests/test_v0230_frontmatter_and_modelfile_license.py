@@ -14,7 +14,7 @@ from gguf_shield.scanner import scan_model
 
 
 def test_v0230_version_and_catalog_registers_model_card_003() -> None:
-    assert __version__ == "0.23.0"
+    assert __version__ == "0.24.0"
     model_fams = list_rule_families(family="MODEL")
     assert len(model_fams) == 1
     assert "MODEL-CARD-003" in model_fams[0].example_rules

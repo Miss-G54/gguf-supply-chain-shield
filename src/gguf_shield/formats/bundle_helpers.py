@@ -10,6 +10,7 @@ from gguf_shield.analyzers.lora_audit import audit_peft_adapter_config, is_adapt
 from gguf_shield.analyzers.remote_code_ast import analyze_python_file
 from gguf_shield.analyzers.template_ast import analyze_chat_template
 from gguf_shield.formats.gguf_cve_guards import scan_hf_attn_config
+from gguf_shield.formats.hf_supply_chain_audit import scan_metadata_ssrf
 from gguf_shield.formats.model_card_audit import audit_model_card_file, is_model_card
 from gguf_shield.formats.modelfile_scanner import scan_modelfile_file
 from gguf_shield.formats.tokenizer_scanner import (
@@ -375,6 +376,7 @@ def scan_single_companion(
             if low in _CONFIG_JSON_NAMES or low in _TEMPLATE_JSON_NAMES:
                 scan_automap(data, rel, findings)
                 scan_hf_attn_config(data, rel, findings)
+            findings.extend(scan_metadata_ssrf(data, location_prefix=rel))
             if low == "tokenizer_config.json":
                 tok_summary = scan_tokenizer_config_dict(data, rel, findings, templates=templates)
             if is_adapter:
