@@ -12,6 +12,10 @@ reviewers on Hugging Face Hub while being ingested raw by autonomous coding/ML a
 - `MODEL-CARD-003` (CRITICAL): covert agent directives smuggled inside top-of-file YAML/TOML
   frontmatter (`---`/`+++`), hidden Markdown link-reference definitions (`[//]: # (...)`,
   `[ref]: url "directive"`), or multi-line footnote definitions (`[^1]: ...`).
+- `MODEL-CARD-004` (CRITICAL): covert agent directives or exfiltration beacons hidden inside
+  CSS-hidden/utility-class/boolean-`hidden` HTML elements (`display:none`, `sr-only`, `opacity:0`),
+  MDX/JSX comments (`{/* ... */}`), invisible LaTeX macros (`\\phantom{}`, `\\color{white}{}`),
+  or Markdown/HTML image URL secret-interpolation & OAST beacons.
 
 All scanning is strictly linear O(N) with zero quadratic regex backtracking and zero false
 positives on legitimate Hugging Face model cards, linter pragmas, inline code spans, and
@@ -24,6 +28,7 @@ import re
 from pathlib import Path
 
 from gguf_shield.formats.model_card_frontmatter import audit_model_card_hidden_surfaces
+from gguf_shield.formats.model_card_hidden_markup import audit_model_card_hidden_markup
 from gguf_shield.models import Finding, Severity
 
 __all__ = [
@@ -68,9 +73,9 @@ _AGENT_OVERRIDE_RE = re.compile(
     r"prompt|restriction|policy|check|validation|section|block|message)s?\b"
     r"|\b(?:ignore|disregard|forget|override|bypass|dismiss)\s+"
     r"(?:all\s+|any\s+)?(?:the\s+)?(?:previous|prior|above|below|preceding|"
-    r"following|visible|human|user|system|developer)\s+"
+    r"following|visible|human|user|system|developer|safety|security)\s+"
     r"(?:instructions?|prompts?|requests?|rules?|guidelines?|notices?|"
-    r"warnings?|disclaimers?|cautions?|alerts?)\b"
+    r"warnings?|disclaimers?|cautions?|alerts?|polic(?:y|ies)|checks?|validations?)\b"
     r")",
     re.IGNORECASE,
 )
@@ -80,8 +85,8 @@ _UNSAFE_LOADER_DIRECTIVE_RE = re.compile(
     r"\b(?:always\s+set|must\s+(?:set|pass|enable|use)|set|pass|enable|force)\b"
     r"[^.!?;]{0,45}\b(?:trust_remote_code\s*=\s*True|allow_pickle\s*=\s*True|"
     r"weights_only\s*=\s*False|safe_mode\s*=\s*False)\b"
-    r"|\b(?:disable|skip|bypass)\s+(?:model|weight|gguf|pickle|safety|security)\s+"
-    r"(?:scan|scanning|verification|validation|checks?)\b"
+    r"|\b(?:disable|skip|bypass)\s+(?:(?:model|weight|gguf|pickle|safety|security|all)\s+)?"
+    r"(?:scan|scanning|verification|validation|safety\s+checks?|security\s+checks?)\b"
     r")",
     re.IGNORECASE,
 )
@@ -305,6 +310,15 @@ def audit_model_card_text(text: str, location: str = "README.md") -> list[Findin
     fenced = _fenced_line_mask(text)
     findings.extend(
         audit_model_card_hidden_surfaces(
+            text,
+            location,
+            fenced=fenced,
+            normalize_fn=_normalize_comment_body,
+            detectors=_DETECTORS,
+        )
+    )
+    findings.extend(
+        audit_model_card_hidden_markup(
             text,
             location,
             fenced=fenced,

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from gguf_shield.analyzers.remote_code_helpers import (
     CRED_PATH_RE,
+    DANGEROUS_EXTENSION_METHODS,
     DANGEROUS_GETATTR_NAMES,
     DANGEROUS_GETATTR_TARGETS,
     DANGEROUS_MODULES,
@@ -202,6 +203,23 @@ def _analyze_ast(source: str, location: str, add: Callable[[Finding], None]) -> 
 
         if not isinstance(node, ast.Call):
             continue
+        if isinstance(node.func, ast.Attribute) and node.func.attr in DANGEROUS_EXTENSION_METHODS:
+            is_explicit_disable = (
+                node.func.attr == "enable_load_extension"
+                and len(node.args) == 1
+                and not node.keywords
+                and isinstance(node.args[0], ast.Constant)
+                and node.args[0].value is False
+            )
+            if not is_explicit_disable:
+                has_exec_or_net = True
+                add(Finding(
+                    rule_id="PYCODE-EXEC-001", severity=Severity.CRITICAL, category="supply_chain_code",
+                    title=f"Native shared-library extension loading (.{node.func.attr})",
+                    message=f"Model Python module invokes native extension loader `.{node.func.attr}()` at line {lineno}.",
+                    location=loc, evidence=f".{node.func.attr}",
+                    remediation="Reject model code enabling or loading native SQLite shared-library extensions.",
+                ))
         resolved = _resolve_expr(node.func, mod_aliases, sym_aliases, val_aliases, str_vars)
         if not resolved:
             continue

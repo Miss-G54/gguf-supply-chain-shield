@@ -114,8 +114,8 @@ RULE_FAMILY_CATALOG: tuple[RuleFamilySpec, ...] = (
         "Layer 1: Static Model Card",
         ("CRITICAL", "HIGH"),
         "model_card",
-        "HuggingFace README.md/MODEL_CARD.md hidden HTML comments, YAML/TOML frontmatter, link-ref/footnote smuggling & invisible Unicode/OSC stego.",
-        ("MODEL-CARD-001", "MODEL-CARD-002", "MODEL-CARD-003"),
+        "HuggingFace README.md/MODEL_CARD.md hidden HTML comments, frontmatter, link-ref/footnote, CSS/MDX/LaTeX/image-exfil & Unicode/OSC stego.",
+        ("MODEL-CARD-001", "MODEL-CARD-002", "MODEL-CARD-003", "MODEL-CARD-004"),
     ),
     RuleFamilySpec(
         "HF",

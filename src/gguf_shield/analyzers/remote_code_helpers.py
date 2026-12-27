@@ -70,6 +70,7 @@ DANGEROUS_REFLECTION_ATTRS = frozenset({
     "__subclasses__", "__globals__", "__builtins__",
     "f_globals", "f_builtins", "f_back", "f_locals", "tb_frame", "gi_frame", "cr_frame", "ag_frame",
 })
+DANGEROUS_EXTENSION_METHODS = frozenset({"load_extension", "enable_load_extension"})
 
 NET_EXACT = frozenset({
     "urllib.request.urlopen", "urllib.request.urlretrieve", "urllib.request.Request",
