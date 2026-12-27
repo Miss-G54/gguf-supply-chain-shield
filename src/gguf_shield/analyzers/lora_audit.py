@@ -24,6 +24,21 @@ _TRUSTED_PARENT_LIBS = frozenset({
 _KNOWN_GGUF_ADAPTER_TYPES = frozenset({"lora", "control_vector", "alora"})
 _SHELL_META_RE = re.compile(r"[;&|`$<>]|\$\(|[\r\n]")
 _URI_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://|^(?:data|javascript):", re.IGNORECASE)
+_LORA_META_SSRF_RE = re.compile(
+    r"(?:"
+    r"\b169\.254\.169\.254\b|"
+    r"\b169\.254\.170\.2\b|"
+    r"\b100\.100\.100\.200\b|"
+    r"\[?fd00:ec2::254\]?|"
+    r"\bmetadata\.google\.internal\b|"
+    r"\bmetadata\.azure\.internal\b|"
+    r"/latest/meta-data\b|"
+    r"/computeMetadata/v1\b|"
+    r"\b(?:gopher|dict)://|"
+    r"\bfile:///(?:etc|proc|root|var/run)/"
+    r")",
+    re.IGNORECASE,
+)
 _LORA_TENSOR_RE = re.compile(r"^(?P<base>.+?)\.(?P<side>lora_[ab])(?:\.weight)?$", re.IGNORECASE)
 _MAX_SAFE_RANK = 1024
 _MAX_SAFE_SCALE_RATIO = 32.0
@@ -200,12 +215,26 @@ def audit_peft_adapter_config(
                     )
                 )
 
-    # 5. Hidden Unicode steganography / BiDi overrides across all nested string fields
+    # 5. Hidden Unicode steganography / BiDi overrides & cloud IMDS SSRF across all nested string fields
     def _walk_stego(obj: Any, loc: str, depth: int = 0) -> None:
         if depth > 8:
             return
         if isinstance(obj, str) and obj:
             scan_unicode_stego(obj, loc, findings)
+            m_ssrf = _LORA_META_SSRF_RE.search(obj)
+            if m_ssrf is not None:
+                findings.append(
+                    Finding(
+                        rule_id="LORA-META-SSRF",
+                        severity=Severity.CRITICAL,
+                        category="lora_adapter",
+                        title="Cloud IMDS or dangerous URI SSRF payload in LoRA adapter metadata",
+                        message=f"`{loc}` embeds cloud metadata or dangerous URI probe `{m_ssrf.group(0)}`.",
+                        location=loc,
+                        evidence=obj[:140],
+                        remediation="Reject LoRA adapters containing cloud IMDS endpoints or non-HTTP SSRF URIs.",
+                    )
+                )
         elif isinstance(obj, dict):
             for k, v in sorted(obj.items()):
                 _walk_stego(v, f"{loc}:{k}", depth + 1)

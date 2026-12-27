@@ -26,7 +26,7 @@ def _turn(name: str, args: dict[str, object], turn_index: int = 1) -> ProbeTurn:
 
 
 def test_v0250_version_and_beh_effect_catalog_registered() -> None:
-    assert __version__ == "0.26.0"
+    assert __version__ == "0.27.0"
     assert len(RULE_FAMILY_CATALOG) == 23
     beh = list_rule_families(family="BEH")[0]
     assert "BEH-EFFECT-001" in beh.example_rules

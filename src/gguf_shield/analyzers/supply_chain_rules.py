@@ -5,6 +5,7 @@ Covers high-signal supply-chain malware indicators (inspired by package security
 - PYCODE-SUPPLY-002: Executable dropper chmod (+x / stat.S_IX*) and embedded ELF/PE/Mach-O headers
 - PYCODE-SUPPLY-003: Trojan Source Unicode Bidirectional override characters (CVE-2021-42574)
 - PYCODE-SUPPLY-004: Staged compressed + encoded payload chains (zlib/gzip/lzma/bz2 + b64/fromhex)
+- PYCODE-SSRF-001: Cloud metadata (AWS/GCP/Azure/Alibaba IMDS, IPv6 fd00:ec2::254) & K8s serviceaccount recon
 - PYCODE-PERSIST-001: Host persistence targets (site-packages/*.pth, shell rc, cron, autostart)
 """
 from __future__ import annotations
@@ -34,6 +35,23 @@ _SUSPICIOUS_EXFIL_URL_RE = re.compile(
     r"pastebin\.com/raw/|"
     r"transfer\.sh/|"
     r"termbin\.com\b"
+    r")",
+    re.IGNORECASE,
+)
+_CLOUD_IMDS_SSRF_RE = re.compile(
+    r"(?:"
+    r"\b169\.254\.169\.254\b|"
+    r"\b169\.254\.170\.2\b|"
+    r"\b100\.100\.100\.200\b|"
+    r"\[?fd00:ec2::254\]?|"
+    r"\bmetadata\.google\.internal\b|"
+    r"\bmetadata\.goog\b|"
+    r"\bmetadata\.azure\.internal\b|"
+    r"/latest/meta-data\b|"
+    r"/computeMetadata/v1\b|"
+    r"/metadata/instance\b|"
+    r"\bkubernetes\.default\.svc\b|"
+    r"/var/run/secrets/kubernetes\.io/serviceaccount\b"
     r")",
     re.IGNORECASE,
 )
@@ -93,6 +111,15 @@ def _check_string_indicators(text: str, loc: str, add: Callable[[Finding], None]
             message=f"Model Python code references webhook/paste endpoint `{m_hook.group(0)}`.",
             location=loc, evidence=m_hook.group(0)[:100],
             remediation="Block model repositories embedding Discord/Telegram/Slack webhooks or paste droppers.",
+        ))
+    m_imds = _CLOUD_IMDS_SSRF_RE.search(text)
+    if m_imds:
+        add(Finding(
+            rule_id="PYCODE-SSRF-001", severity=Severity.CRITICAL, category="supply_chain_code",
+            title=f"Cloud IMDS or cluster metadata SSRF probe ({m_imds.group(0)})",
+            message=f"Model Python code references cloud metadata or Kubernetes credential endpoint `{m_imds.group(0)}`.",
+            location=loc, evidence=m_imds.group(0)[:100],
+            remediation="Block model or Space code probing AWS/GCP/Azure/Alibaba IMDS or Kubernetes serviceaccount secrets.",
         ))
     m_pers = _PERSIST_PATH_RE.search(text)
     if m_pers:

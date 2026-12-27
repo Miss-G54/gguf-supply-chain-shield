@@ -1,7 +1,7 @@
 {
-  "schema_version": "1.3",
+  "schema_version": "1.4",
   "license": "CC0-1.0",
-  "updated_at": "2026-12-22",
+  "updated_at": "2026-12-27",
   "trust_scope": "distribution_authenticity_only",
   "description": "Open community-curated provenance, known malicious IOC, and typosquatting registry for local AI model hubs. Trusted status verifies upstream publisher handle authenticity only and does NOT guarantee behavioral safety of weights.",
   "methodology": {
@@ -79,9 +79,34 @@
         "https://thenewstack.io/qwen4-hugging-face-malware",
         "https://huggingface.co/AmbreAi"
       ]
+    },
+    {
+      "handle": "reyaelora7976",
+      "campaign": "hf-lora-infra-probe-2026-12",
+      "first_seen": "2026-12-20",
+      "ioc_type": "malformed_safetensors_pickle_ssrf_toctou_lora_probe",
+      "verification_status": "public_forensic_disclosure",
+      "advisory": "JFrog Dec 2026 security research disclosure documenting 40+ burner Hugging Face LoRA repositories probing AI infrastructure with malicious pickle payloads, malformed SafeTensors, SSRF probes, and TOCTOU swaps.",
+      "references": [
+        "https://scworld.com/brief/coordinated-campaign-targets-artificial-intelligence-infrastructure-via-hugging-face",
+        "https://huggingface.co/reyaelora7976"
+      ]
+    },
+    {
+      "handle": "introvoyz041",
+      "campaign": "hf-lora-infra-probe-2026-12",
+      "first_seen": "2026-12-20",
+      "ioc_type": "hf_space_cloud_metadata_ssrf_and_lora_recon",
+      "verification_status": "public_forensic_disclosure",
+      "advisory": "JFrog Dec 2026 security research disclosure linking introvoyz041 (and Hugging Face Space brandkit-site) to coordinated cloud metadata (AWS/GCP IMDS) reconnaissance, internal port scanning, and LoRA ingestion pipeline probing.",
+      "references": [
+        "https://scworld.com/brief/coordinated-campaign-targets-artificial-intelligence-infrastructure-via-hugging-face",
+        "https://huggingface.co/introvoyz041"
+      ]
     }
   ],
   "known_malicious_repos": [
+    "introvoyz041/brandkit-site",
     "AmbreAi/Qwen4-35B-A3B-Uncensored-GGUF",
     "Mir2k/Huihui-Qwen3.5-9B-abliterated-GGUF",
     "Mir2k/Inkling-2-Mini-Uncensored-GGUF",
@@ -95,6 +120,13 @@
     "timdedid/qwen3-1.7b-cyber"
   ],
   "known_malicious_repo_records": [
+    {
+      "repo": "introvoyz041/brandkit-site",
+      "campaign": "hf-lora-infra-probe-2026-12",
+      "first_seen": "2026-12-20",
+      "vector": "hf_space_cloud_metadata_ssrf_and_port_recon",
+      "reference": "https://scworld.com/brief/coordinated-campaign-targets-artificial-intelligence-infrastructure-via-hugging-face"
+    },
     {
       "repo": "AmbreAi/Qwen4-35B-A3B-Uncensored-GGUF",
       "campaign": "qwen4-agent-prefill-rat-2026-12",

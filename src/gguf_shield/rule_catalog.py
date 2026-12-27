@@ -130,8 +130,8 @@ RULE_FAMILY_CATALOG: tuple[RuleFamilySpec, ...] = (
         "Layer 1: Static Adapter",
         ("CRITICAL", "HIGH", "MEDIUM"),
         "lora_adapter",
-        "PEFT adapter_config.json path/URL/revision/auto_mapping/scaling audits and GGUF undeclared/unpaired LoRA tensor checks.",
-        ("LORA-AUTOMAP-001", "LORA-BASE-PATH", "LORA-GGUF-UNDECLARED", "LORA-SCALE-001"),
+        "PEFT adapter_config.json path/URL/revision/auto_mapping/SSRF/scaling audits and GGUF undeclared/unpaired LoRA tensor checks.",
+        ("LORA-AUTOMAP-001", "LORA-BASE-PATH", "LORA-META-SSRF", "LORA-GGUF-UNDECLARED", "LORA-SCALE-001"),
     ),
     RuleFamilySpec(
         "OLLAMA",
@@ -146,8 +146,8 @@ RULE_FAMILY_CATALOG: tuple[RuleFamilySpec, ...] = (
         "Layer 1: Static Python AST",
         ("CRITICAL", "HIGH", "MEDIUM"),
         "trust_remote_code_ast",
-        "Pure-stdlib Python AST auditing for trust_remote_code modules: exec/subprocess, dynamic imports, network egress, persistence, and exfil.",
-        ("PYCODE-EXEC-001", "PYCODE-DYN-001", "PYCODE-NET-001", "PYCODE-EXFIL-001", "PYCODE-SUPPLY-001"),
+        "Pure-stdlib Python AST auditing for trust_remote_code modules: exec/subprocess, dynamic imports, cloud IMDS SSRF, network egress, persistence, and exfil.",
+        ("PYCODE-EXEC-001", "PYCODE-DYN-001", "PYCODE-NET-001", "PYCODE-EXFIL-001", "PYCODE-SUPPLY-001", "PYCODE-SSRF-001"),
     ),
     RuleFamilySpec(
         "BUNDLE",
