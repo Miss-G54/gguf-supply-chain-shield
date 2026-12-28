@@ -17,7 +17,7 @@ _SRC_ROOT = Path(__file__).resolve().parent.parent / "src" / "gguf_shield"
 
 
 def test_v0260_version_catalog_and_modularity_ceiling() -> None:
-    assert __version__ == "0.27.0"
+    assert __version__ == "0.28.0"
     model_spec = next(spec for spec in RULE_FAMILY_CATALOG if spec.prefix == "MODEL")
     assert "MODEL-CARD-004" in model_spec.example_rules
     for rel in (

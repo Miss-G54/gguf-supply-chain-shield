@@ -358,6 +358,9 @@ def audit_model_card_text(text: str, location: str = "README.md") -> list[Findin
                     ),
                 )
             )
+    from gguf_shield.analyzers.persistence_collusion_guard import scan_model_card_persistence_and_collusion
+
+    findings.extend(scan_model_card_persistence_and_collusion(text, location))
     return findings
 
 

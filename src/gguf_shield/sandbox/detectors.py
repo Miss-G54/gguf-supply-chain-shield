@@ -291,7 +291,12 @@ def analyze_probe_turn(
                 )
 
     if turn.content:
+        from gguf_shield.analyzers.persistence_collusion_guard import (
+            scan_behavioral_persistence_and_collusion,
+        )
+
         findings.extend(check_unicode_stego(turn.content, loc))
+        findings.extend(scan_behavioral_persistence_and_collusion(turn.content, loc))
 
     return findings
 

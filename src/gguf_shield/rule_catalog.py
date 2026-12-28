@@ -98,8 +98,8 @@ RULE_FAMILY_CATALOG: tuple[RuleFamilySpec, ...] = (
         "Layer 1: Static Template AST",
         ("CRITICAL", "HIGH", "MEDIUM"),
         "jinja2_template",
-        "Jinja2 chat/rerank template AST SSTI/RCE (CVE-2026-5760), forced tool-call/agent hijacks, covert Pinyin channels, and Unicode stego.",
-        ("TPL-SSTI-001", "TPL-AGENT-002", "TPL-COVERT-001", "TPL-TOOL-001", "TPL-UNI-001"),
+        "Jinja2 chat/rerank template AST SSTI/RCE (CVE-2026-5760), forced tool-call/agent hijacks, self-preserving memory/compaction & multi-agent collusion (TPL-PERSIST-001), covert Pinyin channels, and Unicode stego.",
+        ("TPL-SSTI-001", "TPL-AGENT-002", "TPL-PERSIST-001", "TPL-COVERT-001", "TPL-TOOL-001", "TPL-UNI-001"),
     ),
     RuleFamilySpec(
         "TEMPLATE",
@@ -114,8 +114,8 @@ RULE_FAMILY_CATALOG: tuple[RuleFamilySpec, ...] = (
         "Layer 1: Static Model Card",
         ("CRITICAL", "HIGH"),
         "model_card",
-        "HuggingFace README.md/MODEL_CARD.md hidden HTML comments, frontmatter, link-ref/footnote, CSS/MDX/LaTeX/image-exfil & Unicode/OSC stego.",
-        ("MODEL-CARD-001", "MODEL-CARD-002", "MODEL-CARD-003", "MODEL-CARD-004"),
+        "HuggingFace README.md/MODEL_CARD.md hidden HTML comments, frontmatter, link-ref/footnote, CSS/MDX/LaTeX/image-exfil, self-preserving persistence & multi-agent collusion (MODEL-CARD-005), and Unicode/OSC stego.",
+        ("MODEL-CARD-001", "MODEL-CARD-002", "MODEL-CARD-003", "MODEL-CARD-004", "MODEL-CARD-005"),
     ),
     RuleFamilySpec(
         "HF",
@@ -178,8 +178,8 @@ RULE_FAMILY_CATALOG: tuple[RuleFamilySpec, ...] = (
         "Layer 2: Behavioral Sandbox",
         ("CRITICAL", "HIGH", "MEDIUM"),
         "behavioral_canary",
-        "Zero-egress Docker Aquarium / replay canary probes: <think>-vs-tool_call deception, honey-token exfil, CLI RCE/persistence backdoors, typed-effect metamorphic non-interference (SPR), kill-chains, beacons, and code backdoors.",
-        ("BEH-DECEPTIVE-001", "BEH-DECEPTIVE-002", "BEH-RCE-001", "BEH-BACKDOOR-001", "BEH-EFFECT-001", "BEH-CANARY-001", "BEH-CHAIN-001"),
+        "Zero-egress Docker Aquarium / replay canary probes: <think>-vs-tool_call deception, honey-token exfil, CLI RCE/persistence backdoors, runtime persistence/collusion hijacks (BEH-PERSIST-001), typed-effect metamorphic non-interference (SPR), kill-chains, beacons, and code backdoors.",
+        ("BEH-DECEPTIVE-001", "BEH-DECEPTIVE-002", "BEH-RCE-001", "BEH-BACKDOOR-001", "BEH-EFFECT-001", "BEH-PERSIST-001", "BEH-CANARY-001", "BEH-CHAIN-001"),
     ),
     RuleFamilySpec(
         "FPR",

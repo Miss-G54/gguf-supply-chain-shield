@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
+from gguf_shield.analyzers.persistence_collusion_guard import scan_template_persistence_and_collusion
 from gguf_shield.models import Finding, Severity
 
 __all__ = ["detect_onset_deleted_pinyin_covert", "scan_agent_prefill_and_covert"]
@@ -188,3 +189,5 @@ def scan_agent_prefill_and_covert(
                 remediation="Audit and strip covert onset-deleted pinyin sequences from templates and Modelfiles.",
             )
         )
+
+    scan_template_persistence_and_collusion(sample, location, emit)
