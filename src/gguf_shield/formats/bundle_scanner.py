@@ -217,8 +217,9 @@ def _scan_directory_bundle(
             scanned_files.append(rel)
             findings.extend(fr.findings)
         elif is_pickle_artifact(child):
-            pickle_weight_files.append(rel)
             fr = inspect_pickle(child, display_location=rel)
+            if not low.endswith((".pt2", ".mar")) or fr.metadata.get("pickle_members"):
+                pickle_weight_files.append(rel)
             total_size += fr.file_size
             scanned_files.append(rel)
             findings.extend(fr.findings)

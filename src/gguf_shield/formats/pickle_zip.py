@@ -1,6 +1,7 @@
 """PyTorch ZIP archive, TorchScript Python, and prepended pickle+ZIP polyglot inspection."""
 from __future__ import annotations
 
+import re
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
@@ -9,6 +10,7 @@ from gguf_shield.analyzers.remote_code_ast import analyze_python_source
 from gguf_shield.models import Finding, Severity
 
 ZIP_PKL_SUFFIXES = (".pkl", ".pickle")
+_NATIVE_BIN_RE = re.compile(r"\.(?:so(?:\.\d+)*|dll|dylib|pyd|exe|node|wasm)$", re.IGNORECASE)
 MAX_PKL_MEMBER_BYTES = 32 * 1024 * 1024
 MAX_TOTAL_ZIP_BYTES = 64 * 1024 * 1024
 MAX_PY_MEMBER_BYTES = 2 * 1024 * 1024
@@ -142,6 +144,23 @@ def inspect_zip_archive(
                         )
                     )
                 low_name = info.filename.lower()
+                if _NATIVE_BIN_RE.search(low_name):
+                    findings.append(
+                        Finding(
+                            rule_id="PKL-NATIVE-001",
+                            severity=Severity.CRITICAL,
+                            category="binary_structure",
+                            title=f"Native compiled binary embedded in PyTorch/model archive ({info.filename})",
+                            message=(
+                                f"Archive `{loc_label}` bundles native binary `{info.filename}` "
+                                "(AOTInductor `.pt2` / TorchServe `.mar` `dlopen` native code execution vector)."
+                            ),
+                            location=f"{loc_label}:{info.filename}",
+                            evidence=info.filename[:140],
+                            remediation="Do not load untrusted archives containing compiled `.so`/`.dll`/`.dylib` binaries.",
+                        )
+                    )
+                    continue
                 if low_name.endswith(".py"):
                     py_raw = _read_zip_member_bounded(zf, info, MAX_PY_MEMBER_BYTES)
                     if py_raw is not None:

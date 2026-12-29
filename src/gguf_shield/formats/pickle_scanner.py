@@ -23,8 +23,8 @@ from gguf_shield.formats.pickle_zip import (
 )
 from gguf_shield.models import Finding, FormatReport, Severity
 
-PICKLE_EXTENSIONS = frozenset({".pkl", ".pickle", ".pt", ".pth", ".bin", ".ckpt", ".joblib", ".dill"})
-_STRICT_PICKLE_EXTS = frozenset({".pkl", ".pickle", ".pt", ".pth", ".ckpt", ".joblib", ".dill"})
+PICKLE_EXTENSIONS = frozenset({".pkl", ".pickle", ".pt", ".pth", ".pt2", ".bin", ".ckpt", ".joblib", ".dill", ".cloudpickle", ".mar"})
+_STRICT_PICKLE_EXTS = frozenset({".pkl", ".pickle", ".pt", ".pth", ".pt2", ".ckpt", ".joblib", ".dill", ".cloudpickle", ".mar"})
 _MAX_FINDINGS_PER_FILE = 64
 _DEFAULT_MAX_OPCODES = 500_000
 
@@ -305,21 +305,23 @@ def inspect_pickle(path: str | Path, *, display_location: str | None = None) -> 
         findings.extend(sub_f)
         imported_all.extend(sub_imp)
 
-    findings.append(
-        Finding(
-            rule_id="PKL-LEGACY-001",
-            severity=Severity.MEDIUM,
-            category="supply_chain_format",
-            title=f"Unsafe legacy pickle weight format ({loc_label})",
-            message=(
-                f"{loc_label} uses Python pickle serialization (`{fmt}`), which executes arbitrary "
-                "object constructors during deserialization."
-            ),
-            location=loc_label,
-            evidence=f"format={fmt},streams={stream_count},globals={len(set(imported_all))}",
-            remediation="Migrate weights to zero-execution Safetensors or GGUF format.",
+    is_modern_pkg = file_path.suffix.lower() in (".pt2", ".mar") and fmt == "pytorch-zip"
+    if not is_modern_pkg or pickle_members:
+        findings.append(
+            Finding(
+                rule_id="PKL-LEGACY-001",
+                severity=Severity.MEDIUM,
+                category="supply_chain_format",
+                title=f"Unsafe legacy pickle weight format ({loc_label})",
+                message=(
+                    f"{loc_label} uses Python pickle serialization (`{fmt}`), which executes arbitrary "
+                    "object constructors during deserialization."
+                ),
+                location=loc_label,
+                evidence=f"format={fmt},streams={stream_count},globals={len(set(imported_all))}",
+                remediation="Migrate weights to zero-execution Safetensors or GGUF format.",
+            )
         )
-    )
 
     return FormatReport(
         path=str(file_path),

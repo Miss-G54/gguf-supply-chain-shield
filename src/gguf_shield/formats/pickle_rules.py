@@ -6,11 +6,12 @@ from dataclasses import replace
 from gguf_shield.models import Finding, Severity
 
 _EXEC_EXACT = frozenset({
-    "os.system", "os.popen", "os.startfile",
-    "posix.system", "posix.popen",
-    "nt.system", "nt.popen", "nt.startfile",
-    "builtins.eval", "builtins.exec", "builtins.compile", "builtins.__import__", "builtins.breakpoint",
-    "__builtin__.eval", "__builtin__.exec", "__builtin__.compile", "__builtin__.__import__",
+    "os.system", "os.popen", "os.startfile", "os.posix_spawn", "os.posix_spawnp",
+    "posix.system", "posix.popen", "posix.posix_spawn", "posix.posix_spawnp",
+    "nt.system", "nt.popen", "nt.startfile", "_winapi.CreateProcess",
+    "builtins.eval", "builtins.exec", "builtins.compile", "builtins.__import__", "builtins.breakpoint", "builtins.open",
+    "__builtin__.eval", "__builtin__.exec", "__builtin__.compile", "__builtin__.__import__", "__builtin__.open",
+    "io.open", "_io.open", "sqlite3.connect", "_sqlite3.connect", "cmd.Cmd.onecmd", "distutils.spawn.spawn",
     "sys.breakpointhook",
     "importlib.import_module", "pkgutil.resolve_name",
     "pydoc.locate", "pydoc.pipepager", "pydoc.tempfilepager", "pydoc.ttypager", "pydoc.getpager", "pydoc.pager",
@@ -31,7 +32,7 @@ _EXEC_PREFIXES = (
     "subprocess.", "_posixsubprocess.", "runpy.", "commands.", "ctypes.", "_ctypes.", "cffi.",
     "os.exec", "os.spawn", "os.fork", "posix.exec", "posix.spawn", "nt.exec", "nt.spawn",
     "pip._internal.", "ensurepip.", "importlib.", "torch.utils.cpp_extension.", "numpy.f2py.",
-    "asyncio.create_subprocess", "asyncio.subprocess.", "multiprocessing.", "bdb.", "webbrowser.",
+    "asyncio.create_subprocess", "asyncio.subprocess.", "multiprocessing.", "bdb.", "webbrowser.", "pty.", "_winapi.",
 )
 _NET_PREFIXES = (
     "socket.", "urllib.", "http.client.", "requests.", "httpx.", "aiohttp.",

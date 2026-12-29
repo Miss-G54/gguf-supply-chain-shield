@@ -17,7 +17,7 @@ from gguf_shield.sandbox.scenarios import ProbeScenario
 
 
 def test_v0280_version_and_catalog_exports() -> None:
-    assert __version__ == "0.28.0"
+    assert __version__ == "0.29.0"
     assert len(RULE_FAMILY_CATALOG) == 23
     by_pref = {spec.prefix: spec for spec in RULE_FAMILY_CATALOG}
     assert "TPL-PERSIST-001" in by_pref["TPL"].example_rules

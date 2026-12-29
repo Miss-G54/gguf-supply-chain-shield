@@ -10,6 +10,11 @@ from gguf_shield.analyzers.lora_audit import audit_peft_adapter_config, is_adapt
 from gguf_shield.analyzers.remote_code_ast import analyze_python_file
 from gguf_shield.analyzers.template_ast import analyze_chat_template
 from gguf_shield.formats.gguf_cve_guards import scan_hf_attn_config
+from gguf_shield.formats.hf_pipeline_audit import (
+    audit_diffusers_model_index,
+    audit_safetensors_index_shards,
+    audit_sentence_transformers_modules,
+)
 from gguf_shield.formats.hf_supply_chain_audit import scan_metadata_ssrf
 from gguf_shield.formats.model_card_audit import audit_model_card_file, is_model_card
 from gguf_shield.formats.modelfile_scanner import scan_modelfile_file
@@ -32,6 +37,7 @@ _CONFIG_JSON_NAMES = frozenset(
         "feature_extractor_config.json",
         "preprocessor_config.json",
         "model_index.json",
+        "modules.json",
     }
 )
 _TEMPLATE_EXTS = frozenset({".jinja", ".j2", ".jinja2"})
@@ -235,8 +241,10 @@ def scan_safetensors_index(path: Path, rel: str, findings: list[Finding]) -> Non
         return
     wmap = data.get("weight_map") if isinstance(data, dict) else None
     if not isinstance(wmap, dict):
+        audit_safetensors_index_shards(data, rel, [], findings)
         return
     shards = sorted({str(v) for v in wmap.values() if isinstance(v, str)})
+    audit_safetensors_index_shards(data, rel, shards, findings)
     root_resolved = path.parent.resolve()
     for shard in shards:
         norm = shard.replace("\\", "/")
@@ -366,6 +374,9 @@ def scan_single_companion(
                 )
             )
             return
+        if low == "modules.json":
+            audit_sentence_transformers_modules(data, rel, findings)
+            return None
         if isinstance(data, dict):
             tok_summary: dict[str, Any] | None = None
             if low in _TEMPLATE_JSON_NAMES or low in _CONFIG_JSON_NAMES:
@@ -376,6 +387,8 @@ def scan_single_companion(
             if low in _CONFIG_JSON_NAMES or low in _TEMPLATE_JSON_NAMES:
                 scan_automap(data, rel, findings)
                 scan_hf_attn_config(data, rel, findings)
+            if low == "model_index.json":
+                audit_diffusers_model_index(data, rel, findings)
             findings.extend(scan_metadata_ssrf(data, location_prefix=rel))
             if low == "tokenizer_config.json":
                 tok_summary = scan_tokenizer_config_dict(data, rel, findings, templates=templates)
