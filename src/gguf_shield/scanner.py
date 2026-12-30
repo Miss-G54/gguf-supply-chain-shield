@@ -17,8 +17,9 @@ from gguf_shield.formats.skops_scanner import inspect_skops, is_skops_artifact
 from gguf_shield.formats.tf_savedmodel_scanner import inspect_tf_savedmodel, is_tf_savedmodel_artifact
 from gguf_shield.formats.tokenizer_scanner import inspect_tokenizer, is_standalone_tokenizer_file
 from gguf_shield.models import FormatReport, ScanReport, Severity
+from gguf_shield.provenance.bep52_merkle import verify_bep52_root
 from gguf_shield.provenance.hf_hub import fetch_hf_model_hashes, resolve_hf_file_sha256
-from gguf_shield.provenance.integrity import verify_model_sha256
+from gguf_shield.provenance.integrity import normalize_sha256_digest, verify_model_sha256
 from gguf_shield.provenance.registry import verify_repository
 
 
@@ -140,6 +141,7 @@ def scan_model(
     custom_registry: str | Path | None = None,
     strict: bool = False,
     expected_sha256: str | None = None,
+    expected_bep52_root: str | None = None,
     hash_manifest: str | Path | None = None,
     fetch_hf_sha256: bool = False,
     hf_revision: str = "main",
@@ -188,16 +190,27 @@ def scan_model(
             hf_filename=hf_filename,
         ).sha256
 
-    hash_verified = False
+    hash_checks_run = False
+    hash_findings_all: list[Any] = []
     if expected_sha256 is not None or hash_manifest is not None or hf_sha256 is not None:
+        hash_checks_run = True
         _, hash_findings = verify_model_sha256(
             file_path,
             expected_sha256=expected_sha256,
             hash_manifest=hash_manifest,
             hf_sha256=hf_sha256,
         )
-        findings.extend(hash_findings)
-        hash_verified = not any(f.severity.rank >= Severity.HIGH.rank for f in hash_findings)
+        hash_findings_all.extend(hash_findings)
+    if expected_bep52_root is not None:
+        hash_checks_run = True
+        norm_bep52 = normalize_sha256_digest(expected_bep52_root)
+        bep_finding = verify_bep52_root(file_path, norm_bep52)
+        if bep_finding is not None:
+            hash_findings_all.append(bep_finding)
+    findings.extend(hash_findings_all)
+    hash_verified = hash_checks_run and not any(
+        f.severity.rank >= Severity.HIGH.rank for f in hash_findings_all
+    )
 
     seen_findings = {(f.rule_id, f.location, f.evidence) for f in findings}
     for sec_ref in secondary_refs:

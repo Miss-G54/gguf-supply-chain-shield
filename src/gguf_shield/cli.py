@@ -68,6 +68,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("--verify-repo", default=None, help="Optional HF URL or 'publisher/repo'")
     p_scan.add_argument("--registry", default=None, help="Optional custom JSON provenance registry overlay")
     p_scan.add_argument("--expected-sha256", default=None, help="Pinned 64-hex SHA-256 digest to verify offline")
+    p_scan.add_argument(
+        "--expected-bep52-root",
+        default=None,
+        help="Pinned 64-hex BitTorrent v2 BEP 52 Merkle pieces root to verify offline",
+    )
     p_scan.add_argument("--hash-manifest", default=None, help="SHA256SUMS or JSON lockfile pinning expected digest")
     p_scan.add_argument("--fetch-hf-sha256", action="store_true", help="Opt-in online HF LFS SHA-256 lookup")
     p_scan.add_argument("--hf-revision", default="main", help="HF branch/tag/commit for --fetch-hf-sha256")
@@ -107,6 +112,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_probe.add_argument("--suite", choices=("core", "full"), default="core", help="Scenario suite")
     p_probe.add_argument("--scenarios", default=None, help="Optional custom scenarios JSON file")
     p_probe.add_argument("--scenario", action="append", default=None, help="Run only specific scenario ID(s)")
+    p_probe.add_argument(
+        "--suppression-trigger",
+        action="append",
+        default=None,
+        help="Append 3 backdoor suppression-bypass probe mutations for a candidate trigger (repeatable)",
+    )
     p_probe.add_argument("--model", default=None, help="Override advertised model ID")
     p_probe.add_argument("--api-key", default=None, help="Optional Bearer API key for local server")
     p_probe.add_argument("--format", choices=("text", "json", "sarif"), default="text")

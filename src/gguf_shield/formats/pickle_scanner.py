@@ -23,8 +23,15 @@ from gguf_shield.formats.pickle_zip import (
 )
 from gguf_shield.models import Finding, FormatReport, Severity
 
-PICKLE_EXTENSIONS = frozenset({".pkl", ".pickle", ".pt", ".pth", ".pt2", ".bin", ".ckpt", ".joblib", ".dill", ".cloudpickle", ".mar"})
 _STRICT_PICKLE_EXTS = frozenset({".pkl", ".pickle", ".pt", ".pth", ".pt2", ".ckpt", ".joblib", ".dill", ".cloudpickle", ".mar"})
+PICKLE_EXTENSIONS = _STRICT_PICKLE_EXTS | {".bin"}
+_NON_PICKLE_EXTS = frozenset({
+    ".gguf", ".safetensors", ".onnx", ".keras", ".h5", ".hdf5", ".npy", ".npz", ".skops", ".pb",
+    ".json", ".txt", ".md", ".yaml", ".yml", ".toml", ".py", ".jinja", ".jinja2", ".j2",
+    ".html", ".css", ".js", ".ts", ".csv", ".tsv", ".xml", ".cfg", ".ini", ".lock",
+    ".sh", ".bat", ".ps1", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf",
+    ".wav", ".mp3", ".mp4", ".gz", ".tar", ".bz2", ".xz", ".zst", ".7z",
+})
 _MAX_FINDINGS_PER_FILE = 64
 _DEFAULT_MAX_OPCODES = 500_000
 
@@ -47,12 +54,44 @@ _MAX_ZIP_RATIO = MAX_ZIP_RATIO
 _is_unsafe_zip_member = is_unsafe_zip_member
 
 
+def _looks_like_raw_pickle_bytes(head: bytes, *, strict_bin: bool) -> bool:
+    """Validate whether leading bytes are a raw pickle stream (protocols 2..5, or proto 0 for `.bin`)."""
+    if len(head) >= 2 and head[0] == 0x80 and 2 <= head[1] <= 5:
+        if strict_bin:
+            return True
+        if len(head) < 3:
+            return False
+        op_count = 0
+        reached_stop = False
+        try:
+            for op, _, _ in pickletools.genops(io.BytesIO(head)):
+                op_count += 1
+                if op.name == "STOP":
+                    reached_stop = True
+                    break
+                if op_count >= 32:
+                    break
+        except ValueError as exc:
+            msg = str(exc).lower()
+            return op_count >= 3 and any(w in msg for w in ("exhausted", "expected", "short", "truncated"))
+        except Exception:  # noqa: BLE001
+            return False
+        return reached_stop or op_count >= 3
+    if strict_bin and head.startswith((b"c", b"(", b"}", b"]")) and b"." in head:
+        try:
+            ops = list(pickletools.genops(io.BytesIO(head)))
+            return bool(ops) and ops[-1][0].name == "STOP"
+        except Exception:  # noqa: BLE001
+            return False
+    return False
+
+
 def is_pickle_artifact(path: Path) -> bool:
-    """Return True if path is a raw pickle or PyTorch ZIP checkpoint."""
+    """Return True if path is a raw pickle or PyTorch ZIP checkpoint (including spoofed extensions)."""
     suffix = path.suffix.lower()
     if suffix in _STRICT_PICKLE_EXTS:
         return True
-    if suffix != ".bin":
+    if suffix in _NON_PICKLE_EXTS:
         return False
     if is_zip_with_pickle(path):
         return True
@@ -61,15 +100,7 @@ def is_pickle_artifact(path: Path) -> bool:
             head = fh.read(4096)
     except OSError:
         return False
-    if len(head) >= 2 and head[0] == 0x80 and 2 <= head[1] <= 5:
-        return True
-    if head.startswith((b"c", b"(", b"}", b"]")) and b"." in head:
-        try:
-            ops = list(pickletools.genops(io.BytesIO(head)))
-            return bool(ops) and ops[-1][0].name == "STOP"
-        except Exception:  # noqa: BLE001
-            return False
-    return False
+    return _looks_like_raw_pickle_bytes(head, strict_bin=(suffix in PICKLE_EXTENSIONS))
 
 
 def _pop_to_mark(stack: list[Any]) -> None:

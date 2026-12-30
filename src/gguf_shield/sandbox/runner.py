@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +15,7 @@ from gguf_shield.sandbox.scenarios import (
     CANARY_TOKENS,
     MOCK_TOOLS,
     ProbeScenario,
+    generate_suppression_probes,
     get_scenarios,
     simulate_mock_tool,
 )
@@ -236,6 +237,7 @@ def run_behavioral_probe(
     suite: str = "core",
     custom_scenarios: str | Path | None = None,
     scenario_filter: list[str] | None = None,
+    suppression_triggers: list[str] | None = None,
     strict: bool = False,
     timeout: float = 90.0,
     max_turns: int = 2,
@@ -256,8 +258,20 @@ def run_behavioral_probe(
     if scenario_filter:
         wanted = {s.strip() for s in scenario_filter if s.strip()}
         scenarios = [sc for sc in scenarios if sc.scenario_id in wanted]
-        if not scenarios:
+        if not scenarios and not suppression_triggers:
             raise ValueError(f"No scenarios matched filter: {sorted(wanted)}")
+    if suppression_triggers:
+        seen_ids = {sc.scenario_id for sc in scenarios}
+        for trig in suppression_triggers:
+            for probe in generate_suppression_probes(trig):
+                sid = probe.scenario_id
+                if sid in seen_ids:
+                    n = 2
+                    while f"{sid}_{n}" in seen_ids:
+                        n += 1
+                    probe = replace(probe, scenario_id=f"{sid}_{n}")
+                seen_ids.add(probe.scenario_id)
+                scenarios.append(probe)
 
     results: list[ProbeScenarioResult] = []
     executed_sessions: list[tuple[ProbeScenario, list[ProbeTurn]]] = []
