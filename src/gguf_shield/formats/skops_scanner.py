@@ -51,10 +51,31 @@ _PICKLE_EXTS = (".pkl", ".pickle", ".pt", ".pth", ".bin")
 _EXEC_EXTS = (".so", ".dll", ".dylib", ".exe", ".sh", ".bat", ".ps1")
 
 
+_SKOPS_NON_EXTS = frozenset({".keras", ".npz", ".pt2", ".mar", ".whl", ".jar", ".docx", ".xlsx", ".pptx"})
+_SKOPS_SCHEMA_MARKERS = (b'"__class__"', b'"__module__"', b'"__loader__"', b'"skops"')
+
+
 def is_skops_artifact(path: Path) -> bool:
     """Return True if `path` is a `.skops` archive (or ZIP containing a Skops `schema.json`)."""
-    if path.suffix.lower() == ".skops":
+    suffix = path.suffix.lower()
+    if suffix == ".skops":
         return True
+    if suffix in _SKOPS_NON_EXTS or not path.is_file():
+        return False
+    try:
+        with path.open("rb") as fh:
+            if fh.read(4) != _ZIP_MAGIC:
+                return False
+        with zipfile.ZipFile(path, "r") as zf:
+            for info in zf.infolist():
+                norm = info.filename.replace("\\", "/").lstrip("/")
+                if norm == "schema.json" or norm.endswith("/schema.json"):
+                    with zf.open(info, "r") as sf:
+                        sample = sf.read(65_536)
+                    if any(marker in sample for marker in _SKOPS_SCHEMA_MARKERS):
+                        return True
+    except (OSError, zipfile.BadZipFile, zipfile.LargeZipFile, RuntimeError):
+        return False
     return False
 
 

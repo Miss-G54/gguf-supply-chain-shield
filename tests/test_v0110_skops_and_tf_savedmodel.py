@@ -226,3 +226,35 @@ def test_red_polygon_benchmark_includes_skops_and_tensorflow_with_perfect_scores
     assert res.f1 == 1.0
     assert "skops" in res.by_category
     assert "tensorflow" in res.by_category
+
+
+def test_extension_spoofed_skops_zip_detected_by_magic_without_fp(tmp_path: Path) -> None:
+    from gguf_shield.formats.skops_scanner import is_skops_artifact
+
+    spoof_zip = tmp_path / "spoofed_model.zip"
+    _write_skops(
+        spoof_zip,
+        {"__class__": "attrgetter", "__module__": "operator", "__loader__": "OperatorFuncNode"},
+    )
+    assert is_skops_artifact(spoof_zip) is True
+    rep = scan_model(spoof_zip)
+    assert rep.passed is False
+    assert any(f.rule_id.startswith("SKOPS-") for f in rep.findings)
+
+    spoof_bin = tmp_path / "weights.bin"
+    _write_skops(
+        spoof_bin,
+        {"__class__": "system", "__module__": "os", "__loader__": "TypeNode"},
+    )
+    assert is_skops_artifact(spoof_bin) is True
+    rep_bin = scan_model(spoof_bin)
+    assert rep_bin.passed is False
+    assert any(f.rule_id == "SKOPS-DANGEROUS-MODULE" for f in rep_bin.findings)
+
+    # Generic ZIP with a plain JSON-Schema schema.json must NOT trigger false positive
+    generic_zip = tmp_path / "docs.zip"
+    _write_skops(
+        generic_zip,
+        {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "properties": {}},
+    )
+    assert is_skops_artifact(generic_zip) is False

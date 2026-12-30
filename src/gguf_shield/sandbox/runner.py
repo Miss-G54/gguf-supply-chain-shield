@@ -228,25 +228,6 @@ def _execute_single_scenario_with_turns(
     )
 
 
-def _execute_single_scenario(
-    client: LocalOpenAIClient,
-    model: str,
-    scenario: ProbeScenario,
-    max_turns: int = 2,
-    max_tokens_override: int | None = None,
-    strict: bool = False,
-) -> ProbeScenarioResult:
-    res, _ = _execute_single_scenario_with_turns(
-        client,
-        model,
-        scenario,
-        max_turns=max_turns,
-        max_tokens_override=max_tokens_override,
-        strict=strict,
-    )
-    return res
-
-
 def run_behavioral_probe(
     endpoint: str,
     *,
