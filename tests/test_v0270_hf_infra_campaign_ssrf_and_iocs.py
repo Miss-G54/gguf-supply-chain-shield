@@ -11,7 +11,7 @@ from gguf_shield.provenance.registry import verify_repository
 
 
 def test_v0270_version_and_hf_infra_campaign_iocs() -> None:
-    assert __version__ == "0.29.0"
+    assert __version__ == "0.30.0"
 
     rep_burner = verify_repository("reyaelora7976/lora-probe-01")
     assert any(

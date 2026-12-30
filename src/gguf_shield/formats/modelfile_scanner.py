@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from urllib.parse import unquote
 
 from gguf_shield.analyzers.template_rules import scan_text_payloads, scan_unicode_stego
+from gguf_shield.formats.runtime_cve_guards import is_valid_oci_digest
 from gguf_shield.models import Finding, Severity
 
 _SENSITIVE_SUBDIR_MARKERS = (".ssh/", ".aws/", ".kube/", ".gnupg/", ".docker/")
@@ -68,10 +70,32 @@ def scan_modelfile_text(text: str, rel: str, findings: list[Finding]) -> None:
         loc = f"{rel}:line:{lineno}:{directive}"
 
         if directive in ("FROM", "ADAPTER"):
-            norm = body.replace("\\", "/")
+            decoded = unquote(unquote(body))
+            norm = decoded.replace("\\", "/")
             low_norm = norm.lower()
+            raw_low = body.strip().lower()
+            if (raw_low.startswith(("sha256:", "sha512:")) or "@sha256:" in raw_low or "@sha512:" in raw_low):
+                digest_part = body.strip().split("@", 1)[-1] if "@" in body else body.strip()
+                if not is_valid_oci_digest(digest_part):
+                    findings.append(
+                        Finding(
+                            rule_id="OLLAMA-MANIFEST-001",
+                            severity=Severity.CRITICAL,
+                            category="supply_chain_path",
+                            title=f"Malformed or path-traversal digest in Ollama Modelfile {directive}",
+                            message=(
+                                f"Modelfile `{directive}` references invalid digest {body!r} "
+                                "(CVE-2026-103663 Ollama digest path-traversal vector)."
+                            ),
+                            location=loc,
+                            evidence=body[:120],
+                            remediation="Pin strictly valid `sha256:<64hex>` digests in Ollama Modelfiles.",
+                        )
+                    )
+                    continue
             if (
-                ".." in norm.split("/")
+                "\x00" in decoded
+                or ".." in norm.split("/")
                 or norm.startswith("/")
                 or _WIN_DRIVE_RE.match(norm)
                 or low_norm.startswith(_DANGEROUS_SCHEMES)

@@ -122,8 +122,8 @@ RULE_FAMILY_CATALOG: tuple[RuleFamilySpec, ...] = (
         "Layer 1: Static HF Config",
         ("CRITICAL", "HIGH", "MEDIUM"),
         "hf_config",
-        "HuggingFace config.json auto_map trust_remote_code hooks, sentence-transformers modules.json & diffusers model_index.json loaders, CVE-2026-4372 _attn_implementation_internal RCE, TOCTOU commit-SHA pin, metadata SSRF probes, pickle bait, and custom .py files.",
-        ("HF-CFG-ATTN-001", "HF-AUTOMAP-001", "HF-AUTOMAP-002", "HF-ST-MODULES-001", "HF-DIFFUSERS-001", "HF-TOCTOU-001", "HF-SSRF-001", "HF-PICKLE-UNSAFE", "HF-CUSTOM-PY"),
+        "HuggingFace config.json auto_map hooks, sentence-transformers modules.json & diffusers model_index.json loaders, CVE-2026-4372 attention RCE, CVE-2026-41523 vLLM activation injection, CVE-2026-10614 transformers_weights traversal, TOCTOU commit-SHA pin, metadata SSRF, pickle bait, and custom .py files.",
+        ("HF-CFG-ATTN-001", "HF-CFG-ACT-001", "HF-CFG-WEIGHTS-001", "HF-AUTOMAP-001", "HF-AUTOMAP-002", "HF-ST-MODULES-001", "HF-DIFFUSERS-001", "HF-TOCTOU-001", "HF-SSRF-001", "HF-PICKLE-UNSAFE", "HF-CUSTOM-PY"),
     ),
     RuleFamilySpec(
         "LORA",
@@ -138,8 +138,8 @@ RULE_FAMILY_CATALOG: tuple[RuleFamilySpec, ...] = (
         "Layer 1: Static Modelfile",
         ("CRITICAL", "HIGH"),
         "ollama_modelfile",
-        "Ollama Modelfile FROM/ADAPTER path escapes and malicious TEMPLATE/SYSTEM prompt payloads.",
-        ("OLLAMA-PATH-001", "OLLAMA-TPL-001"),
+        "Ollama Modelfile FROM/ADAPTER path escapes, OCI/Ollama manifest digest path-traversal RCE (CVE-2026-103663), and malicious TEMPLATE/SYSTEM prompt payloads.",
+        ("OLLAMA-PATH-001", "OLLAMA-MANIFEST-001", "OLLAMA-TPL-001"),
     ),
     RuleFamilySpec(
         "PYCODE",

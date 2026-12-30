@@ -16,8 +16,17 @@ from gguf_shield.formats.hf_pipeline_audit import (
     audit_sentence_transformers_modules,
 )
 from gguf_shield.formats.hf_supply_chain_audit import scan_metadata_ssrf
+from gguf_shield.formats.keras_rules import audit_config_node
 from gguf_shield.formats.model_card_audit import audit_model_card_file, is_model_card
 from gguf_shield.formats.modelfile_scanner import scan_modelfile_file
+from gguf_shield.formats.runtime_cve_guards import (
+    audit_ollama_manifest,
+    is_ollama_manifest_dict,
+    is_ollama_manifest_file,
+    is_standalone_keras_config,
+    scan_hf_activation_config,
+    scan_hf_weights_traversal,
+)
 from gguf_shield.formats.tokenizer_scanner import (
     is_standalone_tokenizer_file,
     is_tokenizer_artifact,
@@ -37,6 +46,7 @@ _CONFIG_JSON_NAMES = frozenset(
         "feature_extractor_config.json",
         "preprocessor_config.json",
         "model_index.json",
+        "model_config.json",
         "modules.json",
     }
 )
@@ -55,6 +65,8 @@ def is_bundle_file(path: Path) -> bool:
     if is_tokenizer_artifact(path) or is_model_card(path):
         return True
     if low in _TEMPLATE_JSON_NAMES or low in _CONFIG_JSON_NAMES or is_adapter_config_name(low):
+        return True
+    if is_ollama_manifest_file(path):
         return True
     if low == "modelfile" or low.endswith(".modelfile"):
         return True
@@ -356,7 +368,8 @@ def scan_single_companion(
         findings.extend(analyze_python_file(file_path, location=rel))
         return
     is_adapter = is_adapter_config_name(low)
-    if low in _TEMPLATE_JSON_NAMES or low in _CONFIG_JSON_NAMES or is_adapter:
+    is_manifest = is_ollama_manifest_file(file_path)
+    if low in _TEMPLATE_JSON_NAMES or low in _CONFIG_JSON_NAMES or is_adapter or is_manifest:
         try:
             data = json.loads(read_bounded_text(file_path))
         except OversizeBundleFileError as exc:
@@ -379,6 +392,8 @@ def scan_single_companion(
             return None
         if isinstance(data, dict):
             tok_summary: dict[str, Any] | None = None
+            if is_manifest or is_ollama_manifest_dict(data):
+                audit_ollama_manifest(data, rel, findings)
             if low in _TEMPLATE_JSON_NAMES or low in _CONFIG_JSON_NAMES:
                 extracted = _extract_json_templates(data, rel)
                 for tkey, tbody in sorted(extracted.items()):
@@ -387,6 +402,10 @@ def scan_single_companion(
             if low in _CONFIG_JSON_NAMES or low in _TEMPLATE_JSON_NAMES:
                 scan_automap(data, rel, findings)
                 scan_hf_attn_config(data, rel, findings)
+                scan_hf_activation_config(data, rel, findings)
+                scan_hf_weights_traversal(data, rel, findings)
+                if is_standalone_keras_config(data):
+                    audit_config_node(data, rel, findings)
             if low == "model_index.json":
                 audit_diffusers_model_index(data, rel, findings)
             findings.extend(scan_metadata_ssrf(data, location_prefix=rel))
